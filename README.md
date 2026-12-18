@@ -1,1 +1,205 @@
 # ups-modo-bateria
+
+Script PowerShell para Windows que monitora um nobreak **Ragtech** pela API local do
+**Supervise 8** e, quando a energia cai, coloca o PC em modo de economia em cerca de
+1 segundo, mesmo com um jogo aberto. Em seguida oferece hibernar o PC com um botão ou
+uma tecla de atalho. Quando a energia volta, tudo retorna às configurações normais.
+
+## Como funciona
+
+O script lê a tensão de entrada do nobreak a cada 100 ms (configurável). Abaixo de
+`tensaoMinimaRede` (padrão: 90 V) ele entra no **modo bateria**; quando a tensão volta,
+retorna ao **modo rede**.
+
+### Modo bateria (queda de energia)
+
+Aplicado na hora, sem nenhuma leitura prévia, nesta ordem:
+
+1. **Limite de FPS** no RivaTuner Statistics Server (perfil Global). Vale na hora,
+   inclusive em jogos já abertos.
+2. **Perfil do MSI Afterburner** de economia para a placa de vídeo.
+3. **Brilho do monitor** reduzido via DDC/CI.
+4. **Esquema de energia** "Economia de energia" do Windows (CPU no mínimo).
+5. **Janela "Hibernar agora"**, exibida por cima das outras janelas sem tirar o foco do
+   jogo. Enquanto ela está aberta, o atalho configurado (padrão: `Pause`) hiberna o PC de
+   qualquer lugar, inclusive dentro do jogo. Antes de hibernar, o script ativa o esquema
+   "Alto desempenho" (a hibernação compacta a memória usando a CPU) e fecha à força os
+   programas configurados (padrão: Google Chrome) para gravar menos memória no disco.
+
+O perfil do MSI Afterburner, o brilho e o esquema de energia são aplicados em paralelo.
+
+### Modo rede (energia restabelecida)
+
+Tudo volta às configurações do modo rede. Antes de alterar, o script lê o estado atual de
+cada item e só muda o que estiver diferente. O brilho volta ao valor de antes da queda, e
+a janela de hibernação fecha sozinha.
+
+### Na inicialização
+
+Com energia normal, o script aplica as configurações do modo rede, pulando o que já
+estiver correto. Assim o PC não fica preso no modo economia se foi desligado durante uma
+queda.
+
+## Requisitos
+
+- Windows com Windows PowerShell 5.1 (`powershell.exe`, já incluso no sistema).
+- Execução **como administrador** (o MSI Afterburner e o RivaTuner Statistics Server
+  exigem).
+- Nobreak Ragtech com o **Supervise 8** rodando no PC (API local em
+  `http://127.0.0.1:4470`).
+
+Recursos opcionais (cada um pode ser desligado no arquivo de configuração):
+
+| Recurso | Requisito |
+| --- | --- |
+| Limite de FPS | RivaTuner Statistics Server instalado |
+| Troca de perfil da placa de vídeo | MSI Afterburner com os perfis salvos (ex.: 1 = normal, 2 = economia) |
+| Detecção do perfil atual do MSI Afterburner | Placa NVIDIA com `nvidia-smi` (instalado com o driver) |
+| Brilho do monitor | Monitor com DDC/CI ligado |
+| Janela de hibernação | Hibernação ativada no Windows (`powercfg /h on`) |
+
+## Instalação
+
+1. Clone o repositório (ou copie a pasta) para o PC.
+2. Crie o seu arquivo de configuração a partir do exemplo:
+
+   ```powershell
+   Copy-Item ups_modo_bateria.example.json ups_modo_bateria.json
+   ```
+
+3. Em `ups_modo_bateria.json`, preencha `nobreak.deviceId`: abra o Supervise em
+   <http://localhost:4470>, entre na página de monitoramento do nobreak e copie o ID que
+   aparece no fim da URL.
+4. Confira os GUIDs dos esquemas de energia com `powercfg /list` e ajuste os demais
+   valores conforme o seu PC (perfis do MSI Afterburner, limites de FPS, brilho etc.).
+5. Teste a leitura do nobreak e o modo bateria (veja [Uso](#uso)).
+
+## Uso
+
+Para iniciar manualmente, execute `iniciar_ups_modo_bateria.cmd`. Ele abre o script como
+administrador e, se o script parar por erro, mantém a janela aberta até você pressionar
+Enter. `Ctrl+C` encerra o monitoramento.
+
+Também é possível chamar o script diretamente:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\ups_modo_bateria.ps1 [opções]
+```
+
+| Opção | O que faz |
+| --- | --- |
+| *(nenhuma)* | Monitoramento contínuo do nobreak |
+| `-Mostrar` | Mostra o JSON devolvido pela API do Supervise e sai (útil para conferir o `deviceId`) |
+| `-Medir` | Mede a frequência com que o Supervise atualiza os dados (`Ctrl+C` para sair) |
+| `-TestarEconomia` | Aplica o modo bateria sem o MSI Afterburner, espera Enter e volta ao normal. Clicar em "Hibernar agora" durante o teste hiberna o PC de verdade |
+| `-Config <arquivo>` | Usa outro arquivo de configuração no lugar do `ups_modo_bateria.json` |
+| `-PausarEmErro` | Espera Enter antes de fechar a janela se o script parar por erro (usado pelo `.cmd`; não use na tarefa agendada) |
+
+Qualquer valor da configuração também pode ser passado na linha de comando (ex.:
+`-FpsBateria 30`); veja a tabela em [Configuração](#configuração).
+
+### Iniciar junto com o Windows
+
+O ideal é agendar o script no **Agendador de Tarefas**:
+
+1. Crie uma tarefa (não uma "tarefa básica") com:
+   - **Geral:** "Executar somente quando o usuário estiver conectado" (a janela de
+     hibernação e o atalho precisam da sessão do usuário) e "Executar com privilégios
+     mais altos".
+   - **Disparadores:** "Ao fazer logon" do seu usuário.
+   - **Ações:** programa `powershell.exe` com os argumentos
+     `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\caminho\para\ups-modo-bateria\ups_modo_bateria.ps1"`.
+   - **Condições:** desmarque "Iniciar a tarefa somente se o computador estiver ligado na
+     rede elétrica" e "Parar se o computador alternar para energia da bateria". Se o
+     Windows enxergar o nobreak como bateria, a tarefa seria encerrada justamente na
+     queda de energia.
+   - **Configurações:** desmarque "Interromper a tarefa se ela for executada por mais de".
+2. Confira o funcionamento no log após o próximo logon.
+
+## Configuração
+
+As configurações ficam em `ups_modo_bateria.json`, na mesma pasta do script. Esse arquivo
+é pessoal de cada PC e **não é versionado** (está no `.gitignore`). O arquivo versionado
+`ups_modo_bateria.example.json` serve de modelo e traz explicações em cada seção.
+
+- Chaves que começam com `_` são apenas explicações e são ignoradas.
+- Parâmetros passados na linha de comando têm prioridade sobre o arquivo.
+- Sem o arquivo, valem os valores padrão definidos no bloco `param()` do script, exceto o
+  `nobreak.deviceId`: ele não tem valor padrão (para o ID do seu nobreak ficar só no
+  arquivo não versionado), e o script para com uma mensagem de erro se ele não for
+  informado no arquivo ou em `-DeviceId`.
+
+| Chave no JSON | Parâmetro | Descrição |
+| --- | --- | --- |
+| `nobreak.deviceId` | `-DeviceId` | **Obrigatório.** ID do nobreak no Supervise (fim da URL da página do nobreak) |
+| `nobreak.apiBase` | `-ApiBase` | Endereço base da API do Supervise |
+| `nobreak.tensaoMinimaRede` | `-TensaoMinimaRede` | Abaixo desta tensão de entrada (V) entra no modo bateria |
+| `nobreak.intervaloLeituraMs` | `-IntervaloMs` | Intervalo entre leituras (ms) |
+| `nobreak.timeoutMs` | `-TimeoutMs` | Espera máxima por resposta da API (ms) |
+| `nobreak.leiturasParaConfirmar` | `-LeiturasParaConfirmar` | Leituras iguais seguidas antes de trocar de modo |
+| `rivaTunerStatisticsServer.ativo` | `-UsarRivaTunerStatisticsServer` | Liga/desliga o limite de FPS |
+| `rivaTunerStatisticsServer.biblioteca` | `-RivaTunerStatisticsServerHooks` | Caminho do `RTSSHooks64.dll` |
+| `rivaTunerStatisticsServer.modoRede.limiteFps` | `-FpsRede` | Limite de FPS com energia normal (0 = sem limite) |
+| `rivaTunerStatisticsServer.modoBateria.limiteFps` | `-FpsBateria` | Limite de FPS na queda de energia |
+| `msiAfterburner.ativo` | `-UsarMsiAfterburner` | Liga/desliga a troca de perfil |
+| `msiAfterburner.executavel` | `-MsiAfterburner` | Caminho do `MSIAfterburner.exe` |
+| `msiAfterburner.modoRede.perfil` | `-PerfilRede` | Perfil (1 a 5) com energia normal |
+| `msiAfterburner.modoBateria.perfil` | `-PerfilBateria` | Perfil (1 a 5) na queda de energia |
+| `esquemaEnergia.ativo` | `-TrocarEsquema` | Liga/desliga a troca de esquema de energia |
+| `esquemaEnergia.modoRede.esquema` | `-EsquemaRede` | GUID do esquema com energia normal |
+| `esquemaEnergia.modoBateria.esquema` | `-EsquemaBateria` | GUID do esquema na queda de energia |
+| `brilhoMonitor.ativo` | `-AjustarBrilho` | Liga/desliga o ajuste de brilho |
+| `brilhoMonitor.releituraSeg` | `-ReleituraBrilhoSeg` | A cada quantos segundos o brilho é relido com energia normal |
+| `brilhoMonitor.modoRede.brilho` | `-BrilhoRede` | Brilho (0 a 100) usado se não der para ler o de antes da queda |
+| `brilhoMonitor.modoBateria.brilho` | `-BrilhoBateria` | Brilho (0 a 100) na queda de energia |
+| `hibernacao.ativo` | `-OferecerHibernacao` | Liga/desliga a janela "Hibernar agora" |
+| `hibernacao.atalho` | `-AtalhoHibernacao` | Tecla que hiberna (ex.: `Pause`, `F12`, `Ctrl+Alt+H`; vazio = sem atalho) |
+| `hibernacao.antesDeHibernar.esquemaEnergia` | `-EsquemaAntesDeHibernar` | GUID do esquema ativado antes de hibernar (vazio = não troca) |
+| `hibernacao.antesDeHibernar.fecharProgramas` | `-FecharAntesDeHibernar` | Processos fechados à força antes de hibernar (no parâmetro, separados por vírgula) |
+| `inicializacao.aplicarModoRede` | `-AplicarRedeAoIniciar` | Aplica o modo rede ao iniciar com energia normal |
+| `log.arquivo` | `-Log` | Pasta e nome base do log (vazio = pasta `logs` ao lado do script) |
+| `log.mesesMantidos` | `-MesesLogMantidos` | Quantos arquivos mensais manter (0 = todos) |
+
+GUIDs dos esquemas de energia padrão do Windows:
+
+| Esquema | GUID |
+| --- | --- |
+| Economia de energia | `a1841308-3541-4fab-bc81-f71556f20b4a` |
+| Equilibrado | `381b4222-f694-41f0-9685-ff5bb260df2e` |
+| Alto desempenho | `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c` |
+| Desempenho máximo | `e9a42b02-d5df-448d-aa00-03f14749eb61` |
+
+## Logs
+
+O script grava um arquivo por mês na pasta `logs` (ex.: `logs\ups_modo_bateria_2026-12.log`)
+e troca de arquivo sozinho na virada do mês. Por padrão nenhum log é apagado; use
+`log.mesesMantidos` para manter só os meses mais recentes. O conteúdo da pasta `logs` não
+é versionado.
+
+Cada troca de modo registra o tempo de cada ação a partir da detecção da queda:
+
+```text
+2026-12-17 21:44:33.880  === MODO BATERIA: QUEDA DE ENERGIA (entrada 0,00 V, bateria 100,21%, saida 62,00) ===
+2026-12-17 21:44:34.048    [+  167 ms] Limite de FPS (RivaTuner Statistics Server): 5 fps (166 ms)
+2026-12-17 21:44:34.198    [+  317 ms] MSI Afterburner: comando do perfil 2 enviado
+2026-12-17 21:44:34.291    [+  411 ms] Esquema de energia: Economia de energia (91 ms)
+2026-12-17 21:44:34.292    [+  412 ms] Brilho do monitor: 0 (64 ms)
+2026-12-17 21:44:34.868    [+  988 ms] MSI Afterburner: perfil 2 aplicado (817 ms)
+2026-12-17 21:44:34.889    [+ 1008 ms] Janela de hibernacao: exibida (atalho Pause) (17 ms)
+2026-12-17 21:44:34.890    [+ 1009 ms] Modo bateria concluido
+```
+
+## Estrutura do projeto
+
+```text
+ups-modo-bateria/
+├── ups_modo_bateria.ps1             # script principal
+├── iniciar_ups_modo_bateria.cmd     # inicia o script como administrador
+├── ups_modo_bateria.example.json    # configuração de exemplo (versionada)
+├── ups_modo_bateria.json            # sua configuração (não versionada)
+└── logs/                            # logs mensais (conteúdo não versionado)
+```
+
+## Licença
+
+Domínio público, sob [The Unlicense](LICENSE).

@@ -1,0 +1,82 @@
+{
+  "_ajuda": "Exemplo de configuração do ups_modo_bateria.ps1. Copie este arquivo para ups_modo_bateria.json, na mesma pasta do script, e ajuste os valores (no mínimo o nobreak.deviceId). Chaves que começam com _ são só explicações e são ignoradas. Parâmetros passados na linha de comando têm prioridade sobre este arquivo. modoRede = energia normal (ao voltar da queda e ao iniciar o script); modoBateria = queda de energia.",
+
+  "nobreak": {
+    "_ajuda": "deviceId: fim da URL da página do nobreak no Supervise (http://localhost:4470). tensaoMinimaRede: abaixo desta tensão de entrada (V) entra no modo bateria. intervaloLeituraMs: intervalo entre leituras. timeoutMs: espera máxima por resposta. leiturasParaConfirmar: leituras iguais seguidas antes de trocar de modo.",
+    "deviceId": "SEU_DEVICE_ID",
+    "apiBase": "http://127.0.0.1:4470/mon/1.1/device",
+    "tensaoMinimaRede": 90,
+    "intervaloLeituraMs": 100,
+    "timeoutMs": 1000,
+    "leiturasParaConfirmar": 1
+  },
+
+  "rivaTunerStatisticsServer": {
+    "_ajuda": "Limite global de FPS do RivaTuner Statistics Server (perfil Global), aplicado na hora, inclusive em jogos já abertos. É a primeira ação na queda de energia. ativo: false desliga. biblioteca: caminho do RTSSHooks64.dll (aceita variáveis como %ProgramFiles(x86)%). limiteFps: 0 = sem limite. Perfis de jogos com limite próprio no RivaTuner Statistics Server têm prioridade sobre o Global.",
+    "ativo": true,
+    "biblioteca": "%ProgramFiles(x86)%\\RivaTuner Statistics Server\\RTSSHooks64.dll",
+    "modoRede": {
+      "limiteFps": 165
+    },
+    "modoBateria": {
+      "limiteFps": 20
+    }
+  },
+
+  "msiAfterburner": {
+    "_ajuda": "ativo: false desliga a troca de perfil. executavel: caminho do MSIAfterburner.exe (aceita variáveis como %ProgramFiles(x86)%). perfil: número do perfil do MSI Afterburner (1 a 5).",
+    "ativo": true,
+    "executavel": "%ProgramFiles(x86)%\\MSI Afterburner\\MSIAfterburner.exe",
+    "modoRede": {
+      "perfil": 1
+    },
+    "modoBateria": {
+      "perfil": 2
+    }
+  },
+
+  "esquemaEnergia": {
+    "_ajuda": "ativo: false desliga a troca de esquema de energia do Windows. esquema: GUID do esquema de energia (veja com: powercfg /list).",
+    "ativo": true,
+    "modoRede": {
+      "esquema": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+    },
+    "modoBateria": {
+      "esquema": "a1841308-3541-4fab-bc81-f71556f20b4a"
+    }
+  },
+
+  "brilhoMonitor": {
+    "_ajuda": "ativo: false desliga o ajuste de brilho (DDC/CI). releituraSeg: a cada quantos segundos o brilho atual é relido com energia normal. brilho: 0 a 100. Ao voltar da queda, o script restaura o brilho de antes da queda e usa o brilho do modoRede só se não conseguir lê-lo; ao iniciar, usa o brilho do modoRede.",
+    "ativo": true,
+    "releituraSeg": 60,
+    "modoRede": {
+      "brilho": 90
+    },
+    "modoBateria": {
+      "brilho": 0
+    }
+  },
+
+  "hibernacao": {
+    "_ajuda": "Ao final do modo bateria, mostra uma janela com o botão \"Hibernar agora\" por cima das outras janelas, sem tirar o foco do jogo; ela fecha sozinha quando a energia volta. ativo: false desliga a janela. atalho: tecla que hiberna o PC de qualquer lugar, inclusive dentro do jogo, enquanto a janela estiver aberta (ex.: \"Pause\", \"F12\", \"Ctrl+Alt+H\"; vazio = sem atalho). Com a janela em foco, Enter também hiberna e Esc fecha a janela. Exige a hibernação ativada no Windows (powercfg /h on).",
+    "ativo": true,
+    "atalho": "Pause",
+    "antesDeHibernar": {
+      "_ajuda": "Executado logo antes de hibernar, para a hibernação terminar mais rápido. esquemaEnergia: GUID do esquema de energia ativado antes de hibernar (a hibernação compacta a memória usando a CPU, que fica no mínimo no esquema Economia de energia); vazio = não troca. fecharProgramas: nomes dos processos fechados à força para liberar memória, sem salvar nada (o Chrome oferece restaurar as abas ao abrir de novo); lista vazia = não fecha nenhum.",
+      "esquemaEnergia": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+      "fecharProgramas": ["chrome"]
+    }
+  },
+
+  "inicializacao": {
+    "_ajuda": "aplicarModoRede: ao iniciar com energia normal, aplica as configurações do modo rede (limite de FPS, perfil do MSI Afterburner, esquema de energia e brilho do monitor), pulando o que já estiver correto. Evita que o PC fique preso no modo economia depois de ser desligado durante uma queda.",
+    "aplicarModoRede": true
+  },
+
+  "log": {
+    "_ajuda": "arquivo: pasta e nome base do log. O script grava um arquivo por mês, com o mês no nome (ex.: ups_modo_bateria_2026-12.log), e troca de arquivo sozinho na virada do mês. Vazio = pasta logs ao lado do script. Caminho relativo = relativo à pasta do script. mesesMantidos: quantos arquivos mensais manter, apagando os mais antigos; 0 = manter todos (nenhum log é apagado).",
+    "arquivo": "",
+    "mesesMantidos": 0
+  }
+}

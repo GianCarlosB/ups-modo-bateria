@@ -1,0 +1,7 @@
+# Logs gerados pelo script: o conteúdo da pasta é ignorado, mas a pasta em si
+# continua versionada (pelo arquivo .gitkeep)
+/logs/*
+!/logs/.gitkeep
+
+# Configuração local de cada PC (use ups_modo_bateria.example.json como base)
+/ups_modo_bateria.json
