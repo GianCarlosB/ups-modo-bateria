@@ -907,37 +907,47 @@ function Ler-LimitesPerfis {
     return $limites
 }
 
+# Ms: duracao da deteccao (nvidia-smi + arquivo de perfis), mostrada no log do modo rede
 function Detectar-Perfil {
-    $res = [pscustomobject]@{ Perfil = $null; Limite = $null; Texto = "" }
-    $res.Limite = Ler-LimitePotencia
-    if ($null -eq $res.Limite) { $res.Texto = "desconhecido (nao foi possivel ler o limite de potencia)"; return $res }
-    $limites = Ler-LimitesPerfis
-    if ($limites.Count -eq 0) { $res.Texto = "desconhecido (arquivo de perfis nao encontrado; limite de potencia $($res.Limite)%)"; return $res }
-    $iguais = @($limites.Keys | Where-Object { [math]::Abs($limites[$_] - $res.Limite) -le 1 } | Sort-Object)
-    if ($iguais.Count -eq 1) {
-        $res.Perfil = $iguais[0]
-        $res.Texto  = "perfil $($iguais[0]) (limite de potencia $($res.Limite)%)"
-    } elseif ($iguais.Count -gt 1) {
-        $res.Texto = "indefinido: perfis $($iguais -join ', ') tem o mesmo limite de potencia ($($res.Limite)%)"
-    } else {
-        $res.Texto = "nenhum perfil salvo (limite de potencia $($res.Limite)%)"
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    $res = [pscustomobject]@{ Perfil = $null; Limite = $null; Texto = ""; Ms = $null }
+    try {
+        $res.Limite = Ler-LimitePotencia
+        if ($null -eq $res.Limite) { $res.Texto = "desconhecido (nao foi possivel ler o limite de potencia)"; return $res }
+        $limites = Ler-LimitesPerfis
+        if ($limites.Count -eq 0) { $res.Texto = "desconhecido (arquivo de perfis nao encontrado; limite de potencia $($res.Limite)%)"; return $res }
+        $iguais = @($limites.Keys | Where-Object { [math]::Abs($limites[$_] - $res.Limite) -le 1 } | Sort-Object)
+        if ($iguais.Count -eq 1) {
+            $res.Perfil = $iguais[0]
+            $res.Texto  = "perfil $($iguais[0]) (limite de potencia $($res.Limite)%)"
+        } elseif ($iguais.Count -gt 1) {
+            $res.Texto = "indefinido: perfis $($iguais -join ', ') tem o mesmo limite de potencia ($($res.Limite)%)"
+        } else {
+            $res.Texto = "nenhum perfil salvo (limite de potencia $($res.Limite)%)"
+        }
+        return $res
+    } finally {
+        $res.Ms = $t.ElapsedMilliseconds
     }
-    return $res
 }
 
 # Modo rede: detecta o perfil atual (leitura) e so envia o comando se for diferente.
-# Devolve a troca iniciada (ou $null).
+# Na inicializacao recebe a deteccao feita para o cabecalho do log (o tempo mostrado
+# e o dela). Devolve a troca iniciada (ou $null).
 function Iniciar-PerfilRede($deteccao) {
     if (-not $UsarMsiAfterburner) { return $null }
     if ($null -eq $deteccao) { $deteccao = Detectar-Perfil }
+    $lido = if ($null -ne $deteccao.Ms) { ", lido em $($deteccao.Ms) ms" } else { "" }
     if ($null -ne $deteccao.Perfil -and $deteccao.Perfil -eq (Numero-Perfil $PerfilRede)) {
-        Log-Acao "MSI Afterburner: $(Nome-Perfil $PerfilRede) ja estava aplicado (limite de potencia $($deteccao.Limite)%)"
+        Log-Acao "MSI Afterburner: $(Nome-Perfil $PerfilRede) ja estava aplicado (limite de potencia $($deteccao.Limite)%$lido)"
         return $null
     }
     if ($null -ne $deteccao.Perfil) {
-        Log-Acao ("MSI Afterburner: perfil atual detectado = {0}; enviando o {1}" -f $deteccao.Texto, (Nome-Perfil $PerfilRede))
+        Log-Acao ("MSI Afterburner: perfil atual detectado = perfil {0} (limite de potencia {1}%{2}); enviando o {3}" -f
+            $deteccao.Perfil, $deteccao.Limite, $lido, (Nome-Perfil $PerfilRede))
     } else {
-        Log-Acao ("MSI Afterburner: perfil atual nao identificado ({0}); enviando o {1} por seguranca" -f $deteccao.Texto, (Nome-Perfil $PerfilRede))
+        Log-Acao ("MSI Afterburner: perfil atual nao identificado ({0}{1}); enviando o {2} por seguranca" -f
+            $deteccao.Texto, $lido, (Nome-Perfil $PerfilRede))
     }
     return Iniciar-Perfil $PerfilRede
 }
