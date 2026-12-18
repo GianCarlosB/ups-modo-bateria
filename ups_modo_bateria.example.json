@@ -59,9 +59,10 @@
   },
 
   "hibernacao": {
-    "_ajuda": "Ao final do modo bateria, mostra uma janela com o botão \"Hibernar agora\" por cima das outras janelas, sem tirar o foco do jogo; ela fecha sozinha quando a energia volta. ativo: false desliga a janela. atalho: tecla que hiberna o PC de qualquer lugar, inclusive dentro do jogo, enquanto a janela estiver aberta (ex.: \"Pause\", \"F12\", \"Ctrl+Alt+H\"; vazio = sem atalho). Com a janela em foco, Enter também hiberna e Esc fecha a janela. Exige a hibernação ativada no Windows (powercfg /h on).",
+    "_ajuda": "Ao final do modo bateria, mostra uma janela com o botão \"Hibernar agora\" por cima das outras janelas, sem tirar o foco do jogo; ela fecha sozinha quando a energia volta. ativo: false desliga a janela. atalho: tecla que hiberna o PC de qualquer lugar, inclusive dentro do jogo, enquanto a janela estiver aberta (ex.: \"Pause\", \"F12\", \"Ctrl+Alt+H\"; vazio = sem atalho). Com a janela em foco, Enter também hiberna e Esc fecha a janela. esperaAoRetomarSeg: ao ligar o PC hibernado pela janela, segundos de espera antes de voltar a ler o nobreak e reaplicar o modo do momento (logo depois de ligar, o Supervise ainda devolve os dados de antes de hibernar e o monitor ainda está acordando); 0 = não espera. Exige a hibernação ativada no Windows (powercfg /h on).",
     "ativo": true,
     "atalho": "Pause",
+    "esperaAoRetomarSeg": 60,
     "antesDeHibernar": {
       "_ajuda": "Executado logo antes de hibernar, para a hibernação terminar mais rápido. esquemaEnergia: GUID do esquema de energia ativado antes de hibernar (a hibernação compacta a memória usando a CPU, que fica no mínimo no esquema Economia de energia); vazio = não troca. fecharProgramas: nomes dos processos fechados à força para liberar memória, sem salvar nada (o Chrome e o Edge oferecem restaurar as abas ao abrir de novo); \"chrome\" = Google Chrome, \"msedge\" = Microsoft Edge; lista vazia = não fecha nenhum.",
       "esquemaEnergia": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",

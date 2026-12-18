@@ -17,8 +17,10 @@
 #      para gravar menos memoria no disco
 # Quando a energia volta, tudo volta as configuracoes do modo rede, lendo antes
 # cada item e alterando so o que estiver diferente, e a janela de hibernacao fecha.
-# Ao voltar da hibernacao, reaplica o modo do momento: o modo bateria inteiro, com
-# a janela, se a queda continua, ou o modo rede, se a energia voltou.
+# Ao voltar da hibernacao, espera 60 s (configuravel), para o Supervise voltar a
+# mandar dados atuais e o monitor terminar de acordar, e reaplica o modo do
+# momento: o modo bateria inteiro, com a janela, se a queda continua, ou o modo
+# rede, se a energia voltou.
 # Ao iniciar com energia normal, aplica as configuracoes do modo rede (para nao
 # ficar preso no modo economia depois de desligar o PC durante uma queda),
 # pulando o que ja estiver correto.
@@ -73,6 +75,7 @@ param(
     [bool]$AjustarBrilho = $true,
     [bool]$OferecerHibernacao = $true,   # janela "Hibernar agora" no fim do modo bateria
     [string]$AtalhoHibernacao = "Pause", # tecla que hiberna enquanto a janela esta aberta ("" = sem atalho)
+    [int]$EsperaAoRetomarSeg = 60,       # ao ligar o PC hibernado pela janela, espera antes de voltar a ler o nobreak (0 = nao espera)
     # Antes de hibernar: esquema de energia para acelerar a hibernacao ("" = nao troca)
     # e programas fechados a forca para liberar memoria (nomes separados por virgula; "" = nenhum)
     [string]$EsquemaAntesDeHibernar = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",   # Alto desempenho
@@ -149,6 +152,7 @@ $mapaConfig = [ordered]@{
     "brilhoMonitor.modoBateria.brilho"                = "BrilhoBateria"
     "hibernacao.ativo"                                = "OferecerHibernacao"
     "hibernacao.atalho"                               = "AtalhoHibernacao"
+    "hibernacao.esperaAoRetomarSeg"                   = "EsperaAoRetomarSeg"
     "hibernacao.antesDeHibernar.esquemaEnergia"       = "EsquemaAntesDeHibernar"
     "hibernacao.antesDeHibernar.fecharProgramas"      = "FecharAntesDeHibernar"
     "inicializacao.aplicarModoRede"                   = "AplicarRedeAoIniciar"
@@ -274,6 +278,9 @@ $DeviceId = $DeviceId.Trim()
 # Um valor negativo faria o script esperar o MSI Afterburner para sempre
 if ($EsperaMsiAfterburnerMs -lt 0) {
     throw "Espera invalida em msiAfterburner.esperaConfirmacaoMs: $EsperaMsiAfterburnerMs (use 0 ou mais; 0 = nao espera; padrao: 2000)"
+}
+if ($EsperaAoRetomarSeg -lt 0) {
+    throw "Espera invalida em hibernacao.esperaAoRetomarSeg: $EsperaAoRetomarSeg (use 0 ou mais; 0 = nao espera; padrao: 60)"
 }
 
 $url = "$ApiBase/$DeviceId"
@@ -1482,7 +1489,8 @@ while ($true) {
     $agoraUtc = [DateTime]::UtcNow
     if ($script:hibernacaoPronta -and [Hibernacao]::Solicitada -and ($agoraUtc - $ultimaVolta).TotalSeconds -gt 5) {
         [Hibernacao]::Solicitada = $false
-        Escrever-Log "=== HIBERNACAO: PC RETOMADO (hibernado por cerca de $(Texto-Duracao ($agoraUtc - $ultimaVolta).TotalSeconds)) ==="
+        $textoEspera = if ($EsperaAoRetomarSeg -gt 0) { "; verificacao do nobreak retomada em $EsperaAoRetomarSeg s" } else { "" }
+        Escrever-Log "=== HIBERNACAO: PC RETOMADO (hibernado por cerca de $(Texto-Duracao ($agoraUtc - $ultimaVolta).TotalSeconds)$textoEspera) ==="
         # O script volta de onde parou, ainda no modo bateria, mas o PC nao esta mais
         # como ele deixou: antes de hibernar o esquema foi trocado, a janela e o atalho
         # foram desativados, e o monitor pode ter voltado ao proprio brilho. A proxima
@@ -1491,6 +1499,14 @@ while ($true) {
         if ($null -ne $estadoAtual) { $estadoAtual = "retomado" }
         $candidato = $null
         $contagem  = 0
+        # Antes, espera $EsperaAoRetomarSeg (hibernacao.esperaAoRetomarSeg, padrao 60 s).
+        # Logo depois de ligar, o Supervise ainda devolve os dados de antes de hibernar e
+        # depois fica alguns segundos sem responder (cerca de 14 s nos testes), e o
+        # monitor, ainda acordando, volta ao proprio brilho e perde o brilho enviado.
+        if ($EsperaAoRetomarSeg -gt 0) {
+            Start-Sleep -Seconds $EsperaAoRetomarSeg
+            $agoraUtc = [DateTime]::UtcNow
+        }
     }
     $ultimaVolta = $agoraUtc
 

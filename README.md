@@ -39,10 +39,12 @@ quando as quatro terminam, com sucesso ou não. O script espera no máximo 2 s
 Na inicialização, o script prepara o código dessas ações e o disparo do MSI Afterburner,
 para a primeira queda não pagar o custo da primeira chamada.
 
-Ao ligar o PC hibernado, o script reaplica o modo do momento. Se a queda continua, aplica de
-novo o modo bateria inteiro, com a janela e o atalho: antes de hibernar o esquema foi
-trocado, e o monitor pode ter voltado ao próprio brilho. Se a energia já voltou, aplica o
-modo rede.
+Ao ligar o PC hibernado, o script espera 1 minuto (configurável) e reaplica o modo do
+momento. A espera existe porque, logo depois de ligar, o Supervise ainda devolve os dados
+de antes de hibernar e fica alguns segundos sem responder, e o monitor, ainda acordando,
+ignora o brilho enviado. Se a queda continua, o script aplica de novo o modo bateria
+inteiro, com a janela e o atalho (antes de hibernar o esquema foi trocado, e o monitor
+volta ao próprio brilho ao acordar). Se a energia já voltou, aplica o modo rede.
 
 ### Modo rede (energia restabelecida)
 
@@ -175,6 +177,7 @@ As configurações ficam em `ups_modo_bateria.json`, na mesma pasta do script. E
 | `brilhoMonitor.modoBateria.brilho` | `-BrilhoBateria` | Brilho (0 a 100) na queda de energia |
 | `hibernacao.ativo` | `-OferecerHibernacao` | Liga/desliga a janela "Hibernar agora" |
 | `hibernacao.atalho` | `-AtalhoHibernacao` | Tecla que hiberna (ex.: `Pause`, `F12`, `Ctrl+Alt+H`; vazio = sem atalho) |
+| `hibernacao.esperaAoRetomarSeg` | `-EsperaAoRetomarSeg` | Segundos de espera, ao ligar o PC hibernado pela janela, antes de voltar a ler o nobreak e reaplicar o modo do momento (padrão: 60; 0 = não espera) |
 | `hibernacao.antesDeHibernar.esquemaEnergia` | `-EsquemaAntesDeHibernar` | GUID do esquema ativado antes de hibernar (vazio = não troca) |
 | `hibernacao.antesDeHibernar.fecharProgramas` | `-FecharAntesDeHibernar` | Processos fechados à força antes de hibernar (padrão: `chrome`; o arquivo de exemplo também traz `msedge`, o Microsoft Edge; no parâmetro, separados por vírgula) |
 | `inicializacao.aplicarModoRede` | `-AplicarRedeAoIniciar` | Aplica o modo rede ao iniciar com energia normal |
