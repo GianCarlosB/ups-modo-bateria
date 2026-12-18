@@ -24,9 +24,10 @@
   },
 
   "msiAfterburner": {
-    "_ajuda": "ativo: false desliga a troca de perfil. executavel: caminho do MSIAfterburner.exe (aceita variáveis como %ProgramFiles(x86)%). perfil: número do perfil do MSI Afterburner (1 a 5).",
+    "_ajuda": "ativo: false desliga a troca de perfil. executavel: caminho do MSIAfterburner.exe (aceita variáveis como %ProgramFiles(x86)%). esperaConfirmacaoMs: espera máxima (ms) pela confirmação da troca de perfil; no modo bateria, a janela de hibernação espera por ela. Normalmente a confirmação chega em 600 a 700 ms; passado o limite, o MSI Afterburner continua aplicando o perfil sozinho e só o log fica sem a confirmação. 0 = não espera. perfil: número do perfil do MSI Afterburner (1 a 5).",
     "ativo": true,
     "executavel": "%ProgramFiles(x86)%\\MSI Afterburner\\MSIAfterburner.exe",
+    "esperaConfirmacaoMs": 2000,
     "modoRede": {
       "perfil": 1
     },

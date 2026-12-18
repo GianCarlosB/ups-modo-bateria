@@ -66,6 +66,7 @@ param(
     [string]$RivaTunerStatisticsServerHooks = "${env:ProgramFiles(x86)}\RivaTuner Statistics Server\RTSSHooks64.dll",
     [bool]$UsarMsiAfterburner = $true,
     [string]$MsiAfterburner = "${env:ProgramFiles(x86)}\MSI Afterburner\MSIAfterburner.exe",
+    [int]$EsperaMsiAfterburnerMs = 2000, # espera maxima pela confirmacao da troca de perfil (0 = nao espera)
     [bool]$TrocarEsquema = $true,
     [bool]$AjustarBrilho = $true,
     [bool]$OferecerHibernacao = $true,   # janela "Hibernar agora" no fim do modo bateria
@@ -135,6 +136,7 @@ $mapaConfig = [ordered]@{
     "rivaTunerStatisticsServer.modoBateria.limiteFps" = "FpsBateria"
     "msiAfterburner.ativo"                            = "UsarMsiAfterburner"
     "msiAfterburner.executavel"                       = "MsiAfterburner"
+    "msiAfterburner.esperaConfirmacaoMs"              = "EsperaMsiAfterburnerMs"
     "msiAfterburner.modoRede.perfil"                  = "PerfilRede"
     "msiAfterburner.modoBateria.perfil"               = "PerfilBateria"
     "esquemaEnergia.ativo"                            = "TrocarEsquema"
@@ -266,6 +268,11 @@ if ([string]::IsNullOrWhiteSpace($DeviceId)) {
     throw "ID do nobreak nao informado: preencha nobreak.deviceId em $Config (ou use -DeviceId). O ID aparece no fim da URL da pagina do nobreak no Supervise (http://localhost:4470)."
 }
 $DeviceId = $DeviceId.Trim()
+
+# Um valor negativo faria o script esperar o MSI Afterburner para sempre
+if ($EsperaMsiAfterburnerMs -lt 0) {
+    throw "Espera invalida em msiAfterburner.esperaConfirmacaoMs: $EsperaMsiAfterburnerMs (use 0 ou mais; 0 = nao espera; padrao: 2000)"
+}
 
 $url = "$ApiBase/$DeviceId"
 
@@ -822,6 +829,13 @@ function Iniciar-Processo([string]$exe, [string]$argumentos, [int]$esperaMs) {
 }
 
 # ---------- MSI Afterburner ----------
+# A confirmacao da troca de perfil e o fim do processo disparado. O script espera
+# por ela no maximo $EsperaMsiAfterburnerMs (msiAfterburner.esperaConfirmacaoMs,
+# padrao 2 s). Nas quedas registradas no log ele aplicou o perfil em 600 a 700 ms;
+# 2 s dao cerca de 3 vezes essa margem. Passado esse tempo, o script segue (no modo
+# bateria, a janela de hibernacao deixa de esperar) e o MSI Afterburner continua
+# aplicando o perfil sozinho: so a confirmacao no log se perde.
+
 # Inicia a troca de perfil sem esperar (as outras acoes rodam em paralelo)
 function Iniciar-Perfil([string]$perfil) {
     if (-not $UsarMsiAfterburner) { return $null }
@@ -829,11 +843,11 @@ function Iniciar-Perfil([string]$perfil) {
         Log-Acao "ERRO: MSI Afterburner nao encontrado em '$MsiAfterburner'"
         return $null
     }
-    $tarefa = Iniciar-Processo $MsiAfterburner (Argumento-Perfil $perfil) 5000
+    $tarefa = Iniciar-Processo $MsiAfterburner (Argumento-Perfil $perfil) $EsperaMsiAfterburnerMs
     return [pscustomobject]@{ Tarefa = $tarefa; Perfil = $perfil }
 }
 
-# Espera o MSI Afterburner terminar de aplicar o perfil (ate 5 s) e registra o resultado
+# Espera o MSI Afterburner terminar de aplicar o perfil (ate $EsperaMsiAfterburnerMs) e registra o resultado
 function Concluir-Perfil($troca) {
     if ($null -eq $troca) { return }
     $r = $troca.Tarefa.GetAwaiter().GetResult()
@@ -845,8 +859,10 @@ function Concluir-Perfil($troca) {
     Log-Acao "MSI Afterburner: comando do $nome enviado" $r.EnviadoMs
     if ($r.Encerrado) {
         Log-Acao ("MSI Afterburner: {0} aplicado ({1} ms)" -f $nome, $r.Ms) $r.FimMs
+    } elseif ($EsperaMsiAfterburnerMs -eq 0) {
+        Log-Acao ("MSI Afterburner: {0} enviado (sem esperar a confirmacao)" -f $nome) $r.FimMs
     } else {
-        Log-Acao ("MSI Afterburner: {0} enviado, sem confirmacao em 5 s (o MSI Afterburner estava aberto?)" -f $nome) $r.FimMs
+        Log-Acao ("MSI Afterburner: {0} enviado, sem confirmacao em {1:0.#} s (o MSI Afterburner estava aberto?)" -f $nome, ($EsperaMsiAfterburnerMs / 1000)) $r.FimMs
     }
 }
 

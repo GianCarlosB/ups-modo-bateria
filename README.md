@@ -32,8 +32,12 @@ Aplicado na hora, sem nenhuma leitura prévia:
    Microsoft Edge) para gravar menos memória no disco.
 
 As ações 1 a 4 começam ao mesmo tempo, em segundo plano, e a janela de hibernação aparece
-quando as quatro terminam. Na inicialização, o script prepara o código dessas ações e o
-disparo do MSI Afterburner, para a primeira queda não pagar o custo da primeira chamada.
+quando as quatro terminam, com sucesso ou não. O script espera no máximo 2 s
+(configurável) pela confirmação do MSI Afterburner, que normalmente chega em menos de
+1 s; depois disso a janela aparece e o MSI Afterburner continua aplicando o perfil sozinho.
+
+Na inicialização, o script prepara o código dessas ações e o disparo do MSI Afterburner,
+para a primeira queda não pagar o custo da primeira chamada.
 
 ### Modo rede (energia restabelecida)
 
@@ -155,6 +159,7 @@ As configurações ficam em `ups_modo_bateria.json`, na mesma pasta do script. E
 | `rivaTunerStatisticsServer.modoBateria.limiteFps` | `-FpsBateria` | Limite de FPS na queda de energia |
 | `msiAfterburner.ativo` | `-UsarMsiAfterburner` | Liga/desliga a troca de perfil |
 | `msiAfterburner.executavel` | `-MsiAfterburner` | Caminho do `MSIAfterburner.exe` |
+| `msiAfterburner.esperaConfirmacaoMs` | `-EsperaMsiAfterburnerMs` | Espera máxima (ms) pela confirmação da troca de perfil; a janela de hibernação espera por ela (padrão: 2000; 0 = não espera) |
 | `msiAfterburner.modoRede.perfil` | `-PerfilRede` | Perfil (1 a 5) com energia normal |
 | `msiAfterburner.modoBateria.perfil` | `-PerfilBateria` | Perfil (1 a 5) na queda de energia |
 | `esquemaEnergia.ativo` | `-TrocarEsquema` | Liga/desliga a troca de esquema de energia |
