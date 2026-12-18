@@ -1,13 +1,14 @@
 ﻿# ups_modo_bateria.ps1  (projeto ups-modo-bateria)
 # Monitora o nobreak Ragtech pela API local do Supervise 8.
 #
-# Quando o nobreak entra no modo bateria, reduz o consumo do PC nesta ordem:
+# Quando o nobreak entra no modo bateria, reduz o consumo do PC com quatro acoes
+# que comecam ao mesmo tempo, em segundo plano, sem nenhuma leitura previa (o log
+# mostra so o estado aplicado e o momento em que cada acao terminou):
 #   1) limita o FPS dos jogos pelo RivaTuner Statistics Server, na hora, com o jogo aberto
 #   2) troca o perfil do MSI Afterburner (placa de video em economia)
 #   3) reduz o brilho do monitor (DDC/CI)
-#   4) ativa o esquema de energia "Economia de energia" do Windows (CPU no minimo)
-#   (sem nenhuma leitura previa; brilho e esquema de energia em paralelo;
-#   o log mostra so o estado aplicado)
+#   4) ativa o esquema de energia "Economia de energia" do Windows
+# Quando as quatro terminam:
 #   5) mostra a janela "Hibernar agora" (sem tirar o foco do jogo); enquanto ela
 #      esta aberta, o atalho configurado (padrao: Pause) hiberna o PC de qualquer
 #      lugar, inclusive dentro do jogo. Antes de hibernar, troca o esquema de
@@ -19,6 +20,8 @@
 # Ao iniciar com energia normal, aplica as configuracoes do modo rede (para nao
 # ficar preso no modo economia depois de desligar o PC durante uma queda),
 # pulando o que ja estiver correto.
+# O Supervise atualiza os dados do nobreak a cada 3 s; o script os le a cada 50 ms
+# (configuravel), entao a queda e percebida logo depois da atualizacao seguinte.
 #
 # Configuracoes: arquivo ups_modo_bateria.json na mesma pasta do script
 # (ou outro arquivo com -Config). Os parametros passados na linha de comando
@@ -54,8 +57,8 @@ param(
     [string]$DeviceId = "",
     [string]$ApiBase = "http://127.0.0.1:4470/mon/1.1/device",
     [double]$TensaoMinimaRede = 90,      # abaixo disso (V) = modo bateria
-    [int]$IntervaloMs = 100,             # intervalo entre leituras
-    [int]$TimeoutMs = 1000,              # espera maxima por resposta da API
+    [int]$IntervaloMs = 50,              # intervalo entre leituras (o Supervise atualiza os dados a cada 3 s)
+    [int]$TimeoutMs = 500,               # espera maxima por resposta da API
     [int]$LeiturasParaConfirmar = 1,     # leituras iguais seguidas antes de trocar de modo
 
     # ----- Recursos (liga/desliga) -----
@@ -275,14 +278,24 @@ $http = New-Object System.Net.Http.HttpClient
 $http.Timeout = [TimeSpan]::FromMilliseconds($TimeoutMs)
 
 # ---------- Log ----------
-# Durante uma troca de modo, as linhas ficam em memoria (com o horario exato de
-# cada acao) e so sao gravadas no arquivo no fim, para nao atrasar as acoes.
-$script:bufferLog = $null
-$script:cronoTroca = $null
+# Durante uma troca de modo, as linhas ficam em memoria (com o momento exato de
+# cada acao) e so sao gravadas no arquivo no fim, para nao atrasar as acoes. Como
+# as acoes rodam em paralelo, cada uma informa quando terminou, e as linhas sao
+# gravadas na ordem desses momentos.
+$script:bufferLog   = $null
+$script:cronoTroca  = $null
+$script:dataTroca   = $null
+$script:inicioTroca = [Diagnostics.Stopwatch]::GetTimestamp()   # deteccao da troca (relogio das acoes)
 
-function Escrever-Log([string]$msg) {
+# $ms: momento da linha, em ms desde a deteccao da troca (padrao: agora)
+function Escrever-Log([string]$msg, $ms = $null) {
+    if ($null -ne $script:bufferLog) {
+        if ($null -eq $ms) { $ms = $script:cronoTroca.ElapsedMilliseconds }
+        $linha = "{0:yyyy-MM-dd HH:mm:ss.fff}  {1}" -f $script:dataTroca.AddMilliseconds($ms), $msg
+        [void]$script:bufferLog.Add([pscustomobject]@{ Ms = [long]$ms; Ordem = $script:bufferLog.Count; Linha = $linha })
+        return
+    }
     $linha = "{0:yyyy-MM-dd HH:mm:ss.fff}  {1}" -f (Get-Date), $msg
-    if ($null -ne $script:bufferLog) { [void]$script:bufferLog.Add($linha); return }
     Atualizar-ArquivoLog
     Write-Host $linha
     try { Add-Content -Path $Log -Value $linha -Encoding UTF8 } catch {}
@@ -299,32 +312,33 @@ function Num($v) {
     try { return ([double]$v).ToString("F2") } catch { return "$v" }
 }
 
-# Resumo padrao da leitura do nobreak
+# Resumo padrao da leitura do nobreak ($r: objeto com vInput, cBattery e pOutput)
 function Resumo-Nobreak($r) {
-    "entrada {0} V, bateria {1}%, saida {2}" -f (Num $r.device.vars.vInput), (Num $r.device.vars.cBattery), (Num $r.device.vars.pOutput)
+    "entrada {0} V, bateria {1}%, saida {2}" -f (Num $r.vInput), (Num $r.cBattery), (Num $r.pOutput)
 }
 
-# Registra uma acao com o tempo decorrido desde a deteccao da mudanca
-function Log-Acao([string]$msg) {
-    if ($script:cronoTroca) {
-        Escrever-Log ("  [+{0,5} ms] {1}" -f $script:cronoTroca.ElapsedMilliseconds, $msg)
-    } else {
-        Escrever-Log $msg
-    }
+# Registra uma acao com o tempo decorrido desde a deteccao da mudanca.
+# $ms: momento em que a acao terminou (padrao: agora)
+function Log-Acao([string]$msg, $ms = $null) {
+    if ($null -eq $script:bufferLog) { Escrever-Log $msg; return }
+    if ($null -eq $ms) { $ms = $script:cronoTroca.ElapsedMilliseconds }
+    Escrever-Log ("  [+{0,5} ms] {1}" -f $ms, $msg) $ms
 }
 
 function Iniciar-Troca([string]$titulo) {
-    $script:bufferLog  = New-Object System.Collections.Generic.List[string]
-    $script:cronoTroca = [Diagnostics.Stopwatch]::StartNew()
+    $script:inicioTroca = [Diagnostics.Stopwatch]::GetTimestamp()
+    $script:cronoTroca  = [Diagnostics.Stopwatch]::StartNew()
+    $script:dataTroca   = Get-Date
+    $script:bufferLog   = New-Object System.Collections.Generic.List[object]
     Escrever-Log $titulo
 }
 
 function Concluir-Troca([string]$titulo) {
     Log-Acao $titulo
-    $linhas = $script:bufferLog
+    $linhas = @($script:bufferLog | Sort-Object Ms, Ordem | ForEach-Object { $_.Linha })
     $script:bufferLog  = $null
     $script:cronoTroca = $null
-    if ($linhas -and $linhas.Count) {
+    if ($linhas.Count) {
         Atualizar-ArquivoLog
         $linhas | ForEach-Object { Write-Host $_ }
         try { Add-Content -Path $Log -Value $linhas -Encoding UTF8 } catch {}
@@ -333,13 +347,71 @@ function Concluir-Troca([string]$titulo) {
 
 Limpar-Logs
 
-function Ler-Nobreak {
-    try {
-        $json = $http.GetStringAsync($url).GetAwaiter().GetResult()
-        return $json | ConvertFrom-Json
-    } catch {
-        return $null
+# ---------- Leitura do nobreak ----------
+# Resposta da API do Supervise (texto JSON) ou $null se nao responder
+function Ler-RespostaNobreak {
+    try { return $http.GetStringAsync($url).GetAwaiter().GetResult() } catch { return $null }
+}
+
+# Leitura rapida: extrai so os valores usados (device.vars: vInput, cBattery e
+# pOutput) direto do texto, sem converter o JSON inteiro a cada leitura.
+# Devolve $null se nao encontrar o vInput depois de "vars".
+$script:regexVars = New-Object System.Text.RegularExpressions.Regex(
+    '"(vInput|cBattery|pOutput)"\s*:\s*"?(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled)
+function Extrair-Vars([string]$json) {
+    $i = $json.IndexOf('"vars"')
+    if ($i -lt 0) { return $null }
+    $v = @{}
+    $m = $script:regexVars.Match($json, $i)
+    while ($m.Success -and $v.Count -lt 3) {
+        $nome = $m.Groups[1].Value
+        if (-not $v.ContainsKey($nome)) { $v[$nome] = [double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) }
+        $m = $m.NextMatch()
     }
+    if (-not $v.ContainsKey('vInput')) { return $null }
+    [pscustomobject]@{ vInput = $v['vInput']; cBattery = $v['cBattery']; pOutput = $v['pOutput'] }
+}
+
+# Leitura completa: converte o JSON inteiro (usada se a rapida nao servir)
+function Converter-Vars([string]$json) {
+    try { $vars = ($json | ConvertFrom-Json).device.vars } catch { return $null }
+    if ($null -eq $vars) { return $null }
+    [pscustomobject]@{ vInput = $vars.vInput; cBattery = $vars.cBattery; pOutput = $vars.pOutput }
+}
+
+# Na primeira resposta, confere se a leitura rapida encontra os mesmos valores que
+# a completa; se nao encontrar, passa a usar sempre a completa
+$script:leituraRapida   = $true
+$script:leituraConferida = $false
+function Conferir-LeituraRapida([string]$json) {
+    $completa = Converter-Vars $json
+    if ($null -eq $completa -or $null -eq $completa.vInput) { return }   # sem dados: confere na proxima
+    $script:leituraConferida = $true
+    $rapida = Extrair-Vars $json
+    $iguais = $null -ne $rapida
+    foreach ($campo in 'vInput', 'cBattery', 'pOutput') {
+        if (-not $iguais) { break }
+        $a = $rapida.$campo; $b = $completa.$campo
+        if ($null -eq $a -or $null -eq $b) { $iguais = ($null -eq $a) -and ($null -eq $b); continue }
+        try { $iguais = [math]::Abs([double]$a - [double]$b) -le 1e-6 } catch { $iguais = $false }
+    }
+    if (-not $iguais) {
+        $script:leituraRapida = $false
+        Escrever-Log "Aviso: resposta do Supervise num formato diferente do esperado; usando a leitura completa do JSON"
+    }
+}
+
+# Leitura do nobreak: objeto com vInput, cBattery e pOutput, ou $null
+function Ler-Nobreak {
+    $json = Ler-RespostaNobreak
+    if ($null -eq $json) { return $null }
+    if (-not $script:leituraConferida) { Conferir-LeituraRapida $json }
+    if ($script:leituraRapida) {
+        $r = Extrair-Vars $json
+        if ($null -ne $r) { return $r }
+    }
+    return Converter-Vars $json
 }
 
 # ---------- RivaTuner Statistics Server (limite de FPS) ----------
@@ -357,7 +429,21 @@ if (-not $UsarRivaTunerStatisticsServer) {
         $dll = $RivaTunerStatisticsServerHooks
         Add-Type -TypeDefinition @"
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+public class ResultadoFps {
+    public bool Lido;            // leu o valor antes de alterar (modo rede)
+    public int De = -1;          // valor lido (-1 = nao lido)
+    public int Para;
+    public bool Alterado;
+    public bool Ok;
+    public string Erro = "";
+    public long Ms;              // duracao da acao
+    public long FimMs;           // momento em que terminou, desde a deteccao da troca
+}
+
 public static class RivaTunerStatisticsServer {
     const string DLL = @"$dll";
     [DllImport(DLL, CharSet = CharSet.Ansi)] static extern bool LoadProfile(string profile);
@@ -382,6 +468,26 @@ public static class RivaTunerStatisticsServer {
         UpdateProfiles();
         return ok;
     }
+
+    // Define o limite em segundo plano. lerAntes = true: le o valor atual e so
+    // altera se for diferente. inicio: momento da deteccao da troca (Stopwatch)
+    public static Task<ResultadoFps> DefinirLimiteAsync(int fps, bool lerAntes, long inicio) {
+        return Task.Run(() => {
+            Stopwatch sw = Stopwatch.StartNew();
+            ResultadoFps r = new ResultadoFps();
+            r.Para = fps;
+            try {
+                if (lerAntes) { r.Lido = true; r.De = LerLimite(); r.Ok = r.De == fps; }
+                if (!r.Ok) { r.Ok = DefinirLimite(fps); r.Alterado = r.Ok; }
+            } catch (Exception e) {
+                r.Ok = false;
+                r.Erro = e.Message;
+            }
+            r.Ms = sw.ElapsedMilliseconds;
+            r.FimMs = (Stopwatch.GetTimestamp() - inicio) * 1000 / Stopwatch.Frequency;
+            return r;
+        });
+    }
 }
 "@
     }
@@ -395,33 +501,31 @@ function Ler-LimiteFps {
     try { return [RivaTunerStatisticsServer]::LerLimite() } catch { return -1 }
 }
 
-# Define o limite global de FPS.
+# Inicia a troca do limite global de FPS em segundo plano e devolve a tarefa (ou $null).
 #  Sem -LerAntes (modo bateria): aplica direto, sem leitura previa; o log mostra
 #  so o valor aplicado.
 #  Com -LerAntes (modo rede): le o valor atual e so altera se for diferente.
-function Definir-LimiteFps([int]$fps, [switch]$LerAntes) {
-    if (-not $UsarRivaTunerStatisticsServer) { return }
-    if (-not $script:rivaTunerStatisticsServerDisponivel) { Log-Acao "ERRO: limite de FPS nao alterado: $($script:rivaTunerStatisticsServerMotivo)"; return }
-    $t = [Diagnostics.Stopwatch]::StartNew()
-    if ($LerAntes) {
-        $de = Ler-LimiteFps
-        if ($de -eq $fps) {
-            Log-Acao "Limite de FPS (RivaTuner Statistics Server): ja estava em $(Texto-Fps $fps) (lido em $($t.ElapsedMilliseconds) ms)"
-            return
-        }
-    }
-    try {
-        if ([RivaTunerStatisticsServer]::DefinirLimite($fps)) {
-            if ($LerAntes) {
-                Log-Acao ("Limite de FPS (RivaTuner Statistics Server): {0} -> {1} ({2} ms)" -f (Texto-Fps $de), (Texto-Fps $fps), $t.ElapsedMilliseconds)
-            } else {
-                Log-Acao ("Limite de FPS (RivaTuner Statistics Server): {0} ({1} ms)" -f (Texto-Fps $fps), $t.ElapsedMilliseconds)
-            }
-        } else {
-            Log-Acao "ERRO: o RivaTuner Statistics Server nao aceitou o limite de FPS ($fps)"
-        }
-    } catch {
-        Log-Acao "ERRO ao alterar o limite de FPS no RivaTuner Statistics Server: $($_.Exception.Message)"
+function Iniciar-LimiteFps([int]$fps, [switch]$LerAntes) {
+    if (-not $UsarRivaTunerStatisticsServer) { return $null }
+    if (-not $script:rivaTunerStatisticsServerDisponivel) { Log-Acao "ERRO: limite de FPS nao alterado: $($script:rivaTunerStatisticsServerMotivo)"; return $null }
+    return [RivaTunerStatisticsServer]::DefinirLimiteAsync($fps, [bool]$LerAntes, $script:inicioTroca)
+}
+
+# Espera a troca do limite de FPS terminar e registra o resultado
+function Concluir-LimiteFps($tarefa) {
+    if ($null -eq $tarefa) { return }
+    $r = $tarefa.GetAwaiter().GetResult()
+    $nome = "Limite de FPS (RivaTuner Statistics Server)"
+    if ($r.Erro) {
+        Log-Acao "ERRO ao alterar o limite de FPS no RivaTuner Statistics Server: $($r.Erro)" $r.FimMs
+    } elseif (-not $r.Ok) {
+        Log-Acao "ERRO: o RivaTuner Statistics Server nao aceitou o limite de FPS ($($r.Para))" $r.FimMs
+    } elseif (-not $r.Alterado) {
+        Log-Acao "${nome}: ja estava em $(Texto-Fps $r.Para) (lido em $($r.Ms) ms)" $r.FimMs
+    } elseif ($r.Lido) {
+        Log-Acao ("{0}: {1} -> {2} ({3} ms)" -f $nome, (Texto-Fps $r.De), (Texto-Fps $r.Para), $r.Ms) $r.FimMs
+    } else {
+        Log-Acao ("{0}: {1} ({2} ms)" -f $nome, (Texto-Fps $r.Para), $r.Ms) $r.FimMs
     }
 }
 
@@ -429,7 +533,9 @@ function Definir-LimiteFps([int]$fps, [switch]$LerAntes) {
 if (-not ("Brilho" -as [type])) {
 Add-Type -TypeDefinition @"
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 // Brilho do monitor principal via DDC/CI (dxva2.dll, parte do Windows)
 public static class Brilho {
@@ -471,30 +577,47 @@ public static class Brilho {
     }
 
     public class Resultado {
-        public int De = -1;          // brilho lido antes (-1 = nao lido)
+        public bool Lido;            // leu o brilho antes de alterar (modo rede)
+        public int De = -1;          // brilho lido (-1 = nao lido)
         public int Para;
         public bool Alterado;
         public bool Ok;
-        public long Ms;
+        public string Erro = "";
+        public long Ms;              // duracao da acao
+        public long FimMs;           // momento em que terminou, desde a deteccao da troca
     }
 
-    // Aplica o brilho em segundo plano (em paralelo com o esquema de energia).
-    // lerAntes = true: le o brilho atual e so altera se for diferente.
-    public static System.Threading.Tasks.Task<Resultado> AplicarAsync(uint alvo, bool lerAntes) {
-        return System.Threading.Tasks.Task.Run(() => {
-            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+    // Aplica o brilho em segundo plano. lerAntes = true: le o brilho atual e so
+    // altera se for diferente. inicio: momento da deteccao da troca (Stopwatch)
+    public static Task<Resultado> AplicarAsync(uint alvo, bool lerAntes, long inicio) {
+        return Task.Run(() => {
+            Stopwatch sw = Stopwatch.StartNew();
             Resultado r = new Resultado();
             r.Para = (int)alvo;
-            if (lerAntes) {
-                r.De = Ler();
-                if (r.De == (int)alvo) { r.Ok = true; r.Ms = sw.ElapsedMilliseconds; return r; }
+            try {
+                if (lerAntes) { r.Lido = true; r.De = Ler(); r.Ok = r.De == (int)alvo; }
+                if (!r.Ok) { r.Ok = Definir(alvo); r.Alterado = r.Ok; }
+            } catch (Exception e) {
+                r.Ok = false;
+                r.Erro = e.Message;
             }
-            r.Ok = Definir(alvo);
-            r.Alterado = r.Ok;
             r.Ms = sw.ElapsedMilliseconds;
+            r.FimMs = (Stopwatch.GetTimestamp() - inicio) * 1000 / Stopwatch.Frequency;
             return r;
         });
     }
+}
+
+public class ResultadoEsquema {
+    public bool Lido;                // leu o esquema ativo antes de alterar (modo rede)
+    public string De = "";           // esquema lido ("" = nao lido)
+    public string Para = "";
+    public bool Alterado;
+    public bool Ok;
+    public uint Codigo;              // codigo de erro do Windows (0 = ok)
+    public string Erro = "";
+    public long Ms;                  // duracao da acao
+    public long FimMs;               // momento em que terminou, desde a deteccao da troca
 }
 
 // Esquema de energia ativo do Windows (powrprof.dll, parte do Windows)
@@ -513,6 +636,27 @@ public static class EsquemaEnergia {
 
     // Devolve 0 se deu certo, ou o codigo de erro do Windows
     public static uint Ativar(Guid g) { return PowerSetActiveScheme(IntPtr.Zero, ref g); }
+
+    // Ativa o esquema em segundo plano. lerAntes = true: le o esquema ativo e so
+    // altera se for diferente. inicio: momento da deteccao da troca (Stopwatch)
+    public static Task<ResultadoEsquema> AtivarAsync(string esquema, bool lerAntes, long inicio) {
+        return Task.Run(() => {
+            Stopwatch sw = Stopwatch.StartNew();
+            ResultadoEsquema r = new ResultadoEsquema();
+            r.Para = esquema ?? "";
+            try {
+                Guid alvo = new Guid(r.Para.Trim());
+                if (lerAntes) { Guid atual = Atual(); r.Lido = true; r.De = atual.ToString(); r.Ok = atual == alvo; }
+                if (!r.Ok) { r.Codigo = Ativar(alvo); r.Ok = r.Codigo == 0; r.Alterado = r.Ok; }
+            } catch (Exception e) {
+                r.Ok = false;
+                r.Erro = e.Message;
+            }
+            r.Ms = sw.ElapsedMilliseconds;
+            r.FimMs = (Stopwatch.GetTimestamp() - inicio) * 1000 / Stopwatch.Frequency;
+            return r;
+        });
+    }
 }
 "@
 }
@@ -530,37 +674,29 @@ function Nome-Esquema([string]$guid) {
 }
 function Esquema-Atual { return [EsquemaEnergia]::Atual().ToString() }
 
-function Ativar-Esquema([string]$de, [string]$para) {
-    $t = [Diagnostics.Stopwatch]::StartNew()
-    $r = [EsquemaEnergia]::Ativar([guid]$para)
-    if ($r -eq 0) {
-        if ($de) {
-            Log-Acao ("Esquema de energia: {0} -> {1} ({2} ms)" -f (Nome-Esquema $de), (Nome-Esquema $para), $t.ElapsedMilliseconds)
-        } else {
-            Log-Acao ("Esquema de energia: {0} ({1} ms)" -f (Nome-Esquema $para), $t.ElapsedMilliseconds)
-        }
-        return $true
-    }
-    Log-Acao ("ERRO ao ativar o esquema de energia {0} (codigo {1}). Confira os GUIDs com: powercfg /list" -f (Nome-Esquema $para), $r)
-    return $false
+# Inicia a troca do esquema de energia em segundo plano e devolve a tarefa (ou $null).
+#  Sem -LerAntes (modo bateria): aplica direto, sem leitura previa; o log mostra
+#  so o esquema aplicado.
+#  Com -LerAntes (modo rede): le o esquema ativo e so altera se for diferente.
+function Iniciar-Esquema([string]$esquema, [switch]$LerAntes) {
+    if (-not $TrocarEsquema) { return $null }
+    return [EsquemaEnergia]::AtivarAsync($esquema, [bool]$LerAntes, $script:inicioTroca)
 }
 
-# Modo bateria: aplica direto, sem leitura previa (o log mostra so o esquema aplicado)
-function Entrar-EsquemaBateria {
-    if (-not $TrocarEsquema) { return }
-    [void](Ativar-Esquema "" $EsquemaBateria)
-}
-
-# Modo rede: le o esquema atual e so altera se for diferente do configurado
-function Entrar-EsquemaRede {
-    if (-not $TrocarEsquema) { return }
-    $t = [Diagnostics.Stopwatch]::StartNew()
-    $atual = Esquema-Atual
-    if ($atual -eq $EsquemaRede) {
-        Log-Acao "Esquema de energia: ja estava em $(Nome-Esquema $EsquemaRede) (lido em $($t.ElapsedMilliseconds) ms)"
-        return
+# Espera a troca do esquema de energia terminar e registra o resultado
+function Concluir-Esquema($tarefa) {
+    if ($null -eq $tarefa) { return }
+    $r = $tarefa.GetAwaiter().GetResult()
+    if (-not $r.Ok) {
+        $motivo = if ($r.Erro) { $r.Erro } else { "codigo $($r.Codigo)" }
+        Log-Acao ("ERRO ao ativar o esquema de energia {0} ({1}). Confira os GUIDs com: powercfg /list" -f (Nome-Esquema $r.Para), $motivo) $r.FimMs
+    } elseif (-not $r.Alterado) {
+        Log-Acao "Esquema de energia: ja estava em $(Nome-Esquema $r.Para) (lido em $($r.Ms) ms)" $r.FimMs
+    } elseif ($r.Lido) {
+        Log-Acao ("Esquema de energia: {0} -> {1} ({2} ms)" -f (Nome-Esquema $r.De), (Nome-Esquema $r.Para), $r.Ms) $r.FimMs
+    } else {
+        Log-Acao ("Esquema de energia: {0} ({1} ms)" -f (Nome-Esquema $r.Para), $r.Ms) $r.FimMs
     }
-    [void](Ativar-Esquema $atual $EsquemaRede)
 }
 
 # Le o limite de FPS, o esquema de energia e o brilho do monitor atuais, so para
@@ -575,59 +711,142 @@ function Ler-SituacaoAtual {
     }
 }
 
-# Inicia o ajuste de brilho em segundo plano e devolve a tarefa (ou $null)
-#  Modo bateria: aplica direto, sem leitura previa
-#  Modo rede: le o brilho atual e so altera se for diferente do configurado
-function Iniciar-BrilhoBateria {
+# Inicia o ajuste de brilho em segundo plano e devolve a tarefa (ou $null).
+#  Sem -LerAntes (modo bateria): aplica direto, sem leitura previa.
+#  Com -LerAntes (modo rede): le o brilho atual e so altera se for diferente.
+function Iniciar-Brilho([int]$brilho, [switch]$LerAntes) {
     if (-not $AjustarBrilho) { return $null }
-    return [Brilho]::AplicarAsync([uint32]$BrilhoBateria, $false)
-}
-
-function Iniciar-BrilhoRede {
-    if (-not $AjustarBrilho) { return $null }
-    return [Brilho]::AplicarAsync([uint32]$BrilhoRede, $true)
+    return [Brilho]::AplicarAsync([uint32]$brilho, [bool]$LerAntes, $script:inicioTroca)
 }
 
 # Espera o ajuste de brilho terminar e registra o resultado
-function Concluir-Brilho($tarefa, [switch]$Rede) {
+function Concluir-Brilho($tarefa) {
     if ($null -eq $tarefa) { return }
     $r = $tarefa.GetAwaiter().GetResult()
     if (-not $r.Ok) {
-        Log-Acao "ERRO: o monitor nao aceitou o comando de brilho (DDC/CI ligado?)"
+        $motivo = if ($r.Erro) { ": $($r.Erro)" } else { " (DDC/CI ligado?)" }
+        Log-Acao "ERRO: o monitor nao aceitou o comando de brilho$motivo" $r.FimMs
     } elseif (-not $r.Alterado) {
-        Log-Acao "Brilho do monitor: ja estava em $($r.Para) (lido em $($r.Ms) ms)"
-    } elseif ($Rede) {
+        Log-Acao "Brilho do monitor: ja estava em $($r.Para) (lido em $($r.Ms) ms)" $r.FimMs
+    } elseif ($r.Lido) {
         $de = if ($r.De -ge 0) { $r.De } else { "?" }
-        Log-Acao ("Brilho do monitor: {0} -> {1} ({2} ms)" -f $de, $r.Para, $r.Ms)
+        Log-Acao ("Brilho do monitor: {0} -> {1} ({2} ms)" -f $de, $r.Para, $r.Ms) $r.FimMs
     } else {
-        Log-Acao ("Brilho do monitor: {0} ({1} ms)" -f $r.Para, $r.Ms)
+        Log-Acao ("Brilho do monitor: {0} ({1} ms)" -f $r.Para, $r.Ms) $r.FimMs
     }
+}
+
+# ---------- Disparo de programas e aquecimento ----------
+if (-not ("Lancador" -as [type])) {
+Add-Type -TypeDefinition @"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+public class ResultadoProcesso {
+    public bool Iniciado;
+    public string Erro = "";
+    public long EnviadoMs;       // momento em que o processo foi criado, desde a deteccao da troca
+    public bool Encerrado;       // o processo terminou dentro da espera maxima
+    public long Ms;              // duracao, do disparo ao fim do processo
+    public long FimMs;           // momento em que terminou (ou a espera acabou), desde a deteccao
+}
+
+// Dispara um programa direto pelo Windows (sem o Start-Process do PowerShell, bem
+// mais lento), com prioridade alta, e espera ele terminar em segundo plano
+public static class Lancador {
+    public static Task<ResultadoProcesso> IniciarAsync(string exe, string argumentos, long inicio, int esperaMaxMs) {
+        return Task.Run(() => {
+            ResultadoProcesso r = new ResultadoProcesso();
+            Stopwatch sw = Stopwatch.StartNew();
+            try {
+                ProcessStartInfo psi = new ProcessStartInfo(exe, argumentos ?? "");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Path.GetDirectoryName(exe);
+                using (Process p = Process.Start(psi)) {
+                    try { p.PriorityClass = ProcessPriorityClass.High; } catch { }
+                    r.Iniciado = true;
+                    r.EnviadoMs = Decorrido(inicio);
+                    r.Encerrado = p.WaitForExit(esperaMaxMs);
+                }
+            } catch (Exception e) {
+                r.Erro = e.Message;
+            }
+            r.Ms = sw.ElapsedMilliseconds;
+            r.FimMs = Decorrido(inicio);
+            return r;
+        });
+    }
+
+    static long Decorrido(long inicio) { return (Stopwatch.GetTimestamp() - inicio) * 1000 / Stopwatch.Frequency; }
+}
+
+// Prepara o codigo das acoes sem executar nenhuma: compila os metodos (JIT) e liga
+// as funcoes das DLLs do Windows e do RivaTuner (P/Invoke). Devolve quantos preparou.
+public static class Aquecimento {
+    public static int Preparar(Type tipo) {
+        const BindingFlags todos = BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.NonPublic |
+                                   BindingFlags.Static | BindingFlags.Instance;
+        int n = 0;
+        Type[] tipos;
+        try { tipos = tipo.Assembly.GetTypes(); } catch { return 0; }
+        foreach (Type t in tipos) {
+            if (t.ContainsGenericParameters) continue;
+            foreach (MethodInfo m in t.GetMethods(todos)) {
+                try {
+                    if ((m.Attributes & MethodAttributes.PinvokeImpl) != 0) Marshal.Prelink(m);
+                    else if (!m.IsAbstract && !m.ContainsGenericParameters) RuntimeHelpers.PrepareMethod(m.MethodHandle);
+                    else continue;
+                    n++;
+                } catch { }
+            }
+            foreach (ConstructorInfo c in t.GetConstructors(todos)) {
+                try { RuntimeHelpers.PrepareMethod(c.MethodHandle); n++; } catch { }
+            }
+        }
+        return n;
+    }
+}
+"@
+}
+
+# Dispara um programa em segundo plano e devolve a tarefa que espera ele terminar
+# (por ate $esperaMs). E o mesmo caminho do aquecimento, para ele ja estar pronto.
+function Iniciar-Processo([string]$exe, [string]$argumentos, [int]$esperaMs) {
+    return [Lancador]::IniciarAsync($exe, $argumentos, $script:inicioTroca, $esperaMs)
 }
 
 # ---------- MSI Afterburner ----------
 # Inicia a troca de perfil sem esperar (as outras acoes rodam em paralelo)
 function Iniciar-Perfil([string]$perfil) {
     if (-not $UsarMsiAfterburner) { return $null }
-    if (-not (Test-Path $MsiAfterburner)) {
+    if (-not [IO.File]::Exists($MsiAfterburner)) {
         Log-Acao "ERRO: MSI Afterburner nao encontrado em '$MsiAfterburner'"
         return $null
     }
-    $t = [Diagnostics.Stopwatch]::StartNew()
-    $p = Start-Process -FilePath $MsiAfterburner -ArgumentList (Argumento-Perfil $perfil) -PassThru
-    try { $p.PriorityClass = 'High' } catch {}
-    Log-Acao "MSI Afterburner: comando do $(Nome-Perfil $perfil) enviado"
-    return [pscustomobject]@{ Processo = $p; Tempo = $t; Perfil = $perfil }
+    $tarefa = Iniciar-Processo $MsiAfterburner (Argumento-Perfil $perfil) 5000
+    return [pscustomobject]@{ Tarefa = $tarefa; Perfil = $perfil }
 }
 
+# Espera o MSI Afterburner terminar de aplicar o perfil (ate 5 s) e registra o resultado
 function Concluir-Perfil($troca) {
     if ($null -eq $troca) { return }
-    while (-not $troca.Processo.HasExited -and $troca.Tempo.ElapsedMilliseconds -lt 5000) {
-        Start-Sleep -Milliseconds 10
+    $r = $troca.Tarefa.GetAwaiter().GetResult()
+    $nome = Nome-Perfil $troca.Perfil
+    if (-not $r.Iniciado) {
+        Log-Acao "ERRO ao iniciar o MSI Afterburner: $($r.Erro)" $r.FimMs
+        return
     }
-    if ($troca.Processo.HasExited) {
-        Log-Acao ("MSI Afterburner: {0} aplicado ({1} ms)" -f (Nome-Perfil $troca.Perfil), $troca.Tempo.ElapsedMilliseconds)
+    Log-Acao "MSI Afterburner: comando do $nome enviado" $r.EnviadoMs
+    if ($r.Encerrado) {
+        Log-Acao ("MSI Afterburner: {0} aplicado ({1} ms)" -f $nome, $r.Ms) $r.FimMs
     } else {
-        Log-Acao ("MSI Afterburner: {0} enviado, sem confirmacao em 5 s (o MSI Afterburner estava aberto?)" -f (Nome-Perfil $troca.Perfil))
+        Log-Acao ("MSI Afterburner: {0} enviado, sem confirmacao em 5 s (o MSI Afterburner estava aberto?)" -f $nome) $r.FimMs
     }
 }
 
@@ -1081,25 +1300,50 @@ function Texto-Duracao([double]$seg) {
     "{0} h {1} min" -f [int][math]::Floor($s / 3600), [int][math]::Floor(($s % 3600) / 60)
 }
 
-# Sequencias completas de cada modo
+# Sequencias completas de cada modo. As quatro acoes comecam ao mesmo tempo, em
+# segundo plano; a mais lenta (MSI Afterburner) e disparada primeiro. Cada acao
+# registra no log o momento em que terminou.
 function Aplicar-ModoBateria {
-    Definir-LimiteFps $FpsBateria                  # 1) limite de FPS (primeira acao, sem leitura)
-    $troca = Iniciar-Perfil $PerfilBateria         # 2) MSI Afterburner (em paralelo)
-    $tarefaBrilho = Iniciar-BrilhoBateria          # 3) brilho do monitor (em paralelo)
-    Entrar-EsquemaBateria                          # 4) esquema de energia
-    Concluir-Brilho $tarefaBrilho
-    Concluir-Perfil $troca
-    Mostrar-JanelaHibernacao                       # 5) janela de hibernacao
+    $perfil  = Iniciar-Perfil $PerfilBateria       # MSI Afterburner (sem leitura previa)
+    $fps     = Iniciar-LimiteFps $FpsBateria       # limite de FPS
+    $esquema = Iniciar-Esquema $EsquemaBateria     # esquema de energia
+    $brilho  = Iniciar-Brilho $BrilhoBateria       # brilho do monitor
+    Concluir-Esquema $esquema
+    Concluir-Brilho $brilho
+    Concluir-LimiteFps $fps
+    Concluir-Perfil $perfil
+    Mostrar-JanelaHibernacao                       # janela de hibernacao, depois das acoes
 }
 
 function Aplicar-ModoRede($deteccao) {
-    Definir-LimiteFps $FpsRede -LerAntes           # 1) limite de FPS
-    $troca = Iniciar-PerfilRede $deteccao          # 2) MSI Afterburner (em paralelo)
-    $tarefaBrilho = Iniciar-BrilhoRede             # 3) brilho do monitor (em paralelo)
-    Entrar-EsquemaRede                             # 4) esquema de energia
-    Concluir-Brilho $tarefaBrilho -Rede
-    Concluir-Perfil $troca
-    Fechar-JanelaHibernacao                        # 5) fecha a janela de hibernacao
+    $fps     = Iniciar-LimiteFps $FpsRede -LerAntes       # cada acao le o valor atual
+    $esquema = Iniciar-Esquema $EsquemaRede -LerAntes     # e so altera o que estiver
+    $brilho  = Iniciar-Brilho $BrilhoRede -LerAntes       # diferente da configuracao
+    $perfil  = Iniciar-PerfilRede $deteccao               # detecta o perfil (nvidia-smi) enquanto as outras rodam
+    Concluir-Esquema $esquema
+    Concluir-Brilho $brilho
+    Concluir-LimiteFps $fps
+    Concluir-Perfil $perfil
+    Fechar-JanelaHibernacao                               # fecha a janela de hibernacao
+}
+
+# ---------- Aquecimento ----------
+# Numa sessao nova, a primeira chamada de cada acao e bem mais lenta que as
+# seguintes (carga e compilacao do codigo): no log, so disparar o MSI Afterburner
+# levava 150 a 170 ms na primeira queda e 11 ms depois. Para a primeira queda nao
+# pagar esse custo, o script prepara agora o codigo das acoes (sem executar
+# nenhuma), dispara um processo inofensivo pelo mesmo caminho do MSI Afterburner
+# e passa uma vez pelo registro de uma troca, que e descartado sem ir para o log.
+if (-not ($Mostrar -or $Medir)) {
+    $tiposAquecer = @([Brilho], [Lancador])
+    if ($script:rivaTunerStatisticsServerDisponivel) { $tiposAquecer += [RivaTunerStatisticsServer] }
+    if ($script:hibernacaoPronta) { $tiposAquecer += [Hibernacao] }
+    foreach ($tipo in $tiposAquecer) { [void][Aquecimento]::Preparar($tipo) }
+    Iniciar-Troca "aquecimento"
+    [void](Iniciar-Processo "$env:SystemRoot\System32\cmd.exe" "/c exit" 2000).GetAwaiter().GetResult()
+    Log-Acao "aquecimento"
+    $script:bufferLog  = $null
+    $script:cronoTroca = $null
 }
 
 # ---------- Modo teste do modo bateria (sem MSI Afterburner) ----------
@@ -1120,7 +1364,8 @@ if ($TestarEconomia) {
 
 # ---------- Modo descoberta ----------
 if ($Mostrar) {
-    $r = Ler-Nobreak
+    $json = Ler-RespostaNobreak
+    $r = if ($null -ne $json) { try { $json | ConvertFrom-Json } catch { $null } }
     if ($null -eq $r) {
         Write-Host "Nao consegui ler $url . O Supervise 8 esta rodando? O DeviceId esta certo?"
         exit 1
@@ -1136,9 +1381,11 @@ if ($Medir) {
     $ultimaMudanca = $null
     $intervalos = New-Object System.Collections.Generic.List[double]
     while ($true) {
-        $r = Ler-Nobreak
+        # Compara todos os dados de device.vars (nao so os tres usados pelo monitoramento)
+        $json = Ler-RespostaNobreak
+        $r = if ($null -ne $json) { try { ($json | ConvertFrom-Json).device.vars } catch { $null } }
         if ($null -ne $r) {
-            $atual = $r.device.vars | ConvertTo-Json -Compress -Depth 5
+            $atual = $r | ConvertTo-Json -Compress -Depth 5
             if ($atual -ne $anterior) {
                 $agora = Get-Date
                 $delta = if ($ultimaMudanca) { ($agora - $ultimaMudanca).TotalMilliseconds } else { 0 }
@@ -1168,8 +1415,8 @@ $modoInicial = $null
 Escrever-Log "=== UPS-MODO-BATERIA: INICIANDO MONITORAMENTO DO NOBREAK ==="
 Escrever-Item "Configuracao" $origemConfig
 Escrever-Item "Log" ("{0} (mensal, {1})" -f $Log, $(if ($MesesLogMantidos -gt 0) { "mantendo $MesesLogMantidos meses" } else { "mantendo todos os meses" }))
-if ($null -ne $leituraInicial -and $null -ne $leituraInicial.device.vars.vInput) {
-    $modoInicial = if ([double]$leituraInicial.device.vars.vInput -lt $TensaoMinimaRede) { "bateria" } else { "rede" }
+if ($null -ne $leituraInicial -and $null -ne $leituraInicial.vInput) {
+    $modoInicial = if ([double]$leituraInicial.vInput -lt $TensaoMinimaRede) { "bateria" } else { "rede" }
     Escrever-Item "Modo atual" $modoInicial
     Escrever-Item "Nobreak" (Resumo-Nobreak $leituraInicial)
 } else {
@@ -1198,8 +1445,8 @@ if ($null -ne $leituraInicial -and $modoInicial -eq "rede") { Aplicar-RedeAoInic
 $estadoAtual    = $null   # "rede" ou "bateria"
 $candidato      = $null
 $contagem       = 0
-$falhasSeguidas = 0
-$limiteFalhas   = [math]::Max(1, [int](5000 / $IntervaloMs))   # ~5 s sem resposta
+$semResposta    = $null   # cronometro desde a primeira leitura sem resposta da API
+$avisoFalhas    = $false  # ja avisou que a API esta sem resposta (depois de 5 s)
 $ultimaVolta    = [DateTime]::UtcNow
 
 while ($true) {
@@ -1213,16 +1460,21 @@ while ($true) {
 
     $r = Ler-Nobreak
 
-    if ($null -eq $r -or $null -eq $r.device.vars.vInput) {
-        $falhasSeguidas++
-        if ($falhasSeguidas -eq $limiteFalhas) { Escrever-Log "Aviso: API do Supervise sem resposta (mantendo o modo atual)" }
+    if ($null -eq $r -or $null -eq $r.vInput) {
+        # Conta o tempo, e nao as leituras: cada leitura sem resposta pode levar o timeout inteiro
+        if ($null -eq $semResposta) { $semResposta = [Diagnostics.Stopwatch]::StartNew() }
+        if (-not $avisoFalhas -and $semResposta.ElapsedMilliseconds -ge 5000) {
+            $avisoFalhas = $true
+            Escrever-Log "Aviso: API do Supervise sem resposta (mantendo o modo atual)"
+        }
         Start-Sleep -Milliseconds $IntervaloMs
         continue
     }
-    if ($falhasSeguidas -ge $limiteFalhas) { Escrever-Log "API do Supervise respondendo novamente" }
-    $falhasSeguidas = 0
+    if ($avisoFalhas) { Escrever-Log "API do Supervise respondendo novamente" }
+    $semResposta = $null
+    $avisoFalhas = $false
 
-    $vIn     = [double]$r.device.vars.vInput
+    $vIn     = [double]$r.vInput
     $leitura = if ($vIn -lt $TensaoMinimaRede) { "bateria" } else { "rede" }
     if ($script:hibernacaoPronta -and $leitura -eq "bateria") { [Hibernacao]::Resumo = (Resumo-Nobreak $r) }
 

@@ -2,12 +2,12 @@
   "_ajuda": "Exemplo de configuração do ups_modo_bateria.ps1. Copie este arquivo para ups_modo_bateria.json, na mesma pasta do script, e ajuste os valores (no mínimo o nobreak.deviceId). Chaves que começam com _ são só explicações e são ignoradas. Parâmetros passados na linha de comando têm prioridade sobre este arquivo. modoRede = energia normal (ao voltar da queda e ao iniciar o script); modoBateria = queda de energia.",
 
   "nobreak": {
-    "_ajuda": "deviceId: fim da URL da página do nobreak no Supervise (http://localhost:4470). tensaoMinimaRede: abaixo desta tensão de entrada (V) entra no modo bateria. intervaloLeituraMs: intervalo entre leituras. timeoutMs: espera máxima por resposta. leiturasParaConfirmar: leituras iguais seguidas antes de trocar de modo.",
+    "_ajuda": "deviceId: fim da URL da página do nobreak no Supervise (http://localhost:4470). tensaoMinimaRede: abaixo desta tensão de entrada (V) entra no modo bateria. intervaloLeituraMs: intervalo entre leituras (o Supervise atualiza os dados a cada 3 s; ler com frequência só reduz o atraso depois de cada atualização). timeoutMs: espera máxima por resposta. leiturasParaConfirmar: leituras iguais seguidas antes de trocar de modo.",
     "deviceId": "SEU_DEVICE_ID",
     "apiBase": "http://127.0.0.1:4470/mon/1.1/device",
     "tensaoMinimaRede": 90,
-    "intervaloLeituraMs": 100,
-    "timeoutMs": 1000,
+    "intervaloLeituraMs": 50,
+    "timeoutMs": 500,
     "leiturasParaConfirmar": 1
   },
 

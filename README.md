@@ -1,19 +1,23 @@
 # ups-modo-bateria
 
 Script PowerShell para Windows que monitora um nobreak **Ragtech** pela API local do
-**Supervise 8** e, quando a energia cai, coloca o PC em modo de economia em cerca de
-1 segundo, mesmo com um jogo aberto. Em seguida oferece hibernar o PC com um botão ou
-uma tecla de atalho. Quando a energia volta, tudo retorna às configurações normais.
+**Supervise 8** e, assim que o Supervise informa uma queda de energia, coloca o PC em
+modo de economia, mesmo com um jogo aberto. Em seguida oferece hibernar o PC com um botão
+ou uma tecla de atalho. Quando a energia volta, tudo retorna às configurações normais.
 
 ## Como funciona
 
-O script lê a tensão de entrada do nobreak a cada 100 ms (configurável). Abaixo de
+O script lê a tensão de entrada do nobreak a cada 50 ms (configurável). Abaixo de
 `tensaoMinimaRede` (padrão: 90 V) ele entra no **modo bateria**; quando a tensão volta,
 retorna ao **modo rede**.
 
+O Supervise atualiza os dados do nobreak a cada 3 s, e isso não é configurável. Por isso a
+queda chega ao script até 3 s depois de acontecer (1,5 s em média); a parte do script
+nesse atraso é de no máximo uns 50 ms.
+
 ### Modo bateria (queda de energia)
 
-Aplicado na hora, sem nenhuma leitura prévia, nesta ordem:
+Aplicado na hora, sem nenhuma leitura prévia:
 
 1. **Limite de FPS** no RivaTuner Statistics Server (perfil Global). Vale na hora,
    inclusive em jogos já abertos.
@@ -26,13 +30,16 @@ Aplicado na hora, sem nenhuma leitura prévia, nesta ordem:
    "Alto desempenho" (a hibernação compacta a memória usando a CPU) e fecha à força os
    programas configurados (padrão: Google Chrome) para gravar menos memória no disco.
 
-O perfil do MSI Afterburner, o brilho e o esquema de energia são aplicados em paralelo.
+As ações 1 a 4 começam ao mesmo tempo, em segundo plano, e a janela de hibernação aparece
+quando as quatro terminam. Na inicialização, o script prepara o código dessas ações e o
+disparo do MSI Afterburner, para a primeira queda não pagar o custo da primeira chamada.
 
 ### Modo rede (energia restabelecida)
 
 Tudo volta às configurações do modo rede definidas no arquivo de configuração, inclusive o
-brilho do monitor e o esquema de energia. Antes de alterar, o script lê o estado atual de
-cada item e só muda o que estiver diferente. A janela de hibernação fecha sozinha.
+brilho do monitor e o esquema de energia. As ações também rodam ao mesmo tempo; antes de
+alterar, cada uma lê o estado atual e só muda o que estiver diferente. A janela de
+hibernação fecha sozinha.
 
 Com energia normal, o script não fica relendo brilho, esquema de energia ou limite de FPS:
 a única leitura contínua é a do nobreak. Para mudar os valores normais, altere o arquivo
@@ -179,17 +186,20 @@ e troca de arquivo sozinho na virada do mês. Por padrão nenhum log é apagado;
 `log.mesesMantidos` para manter só os meses mais recentes. O conteúdo da pasta `logs` não
 é versionado.
 
-Cada troca de modo registra o tempo de cada ação a partir da detecção da queda:
+Cada troca de modo registra, para cada ação, o momento em que ela terminou (contado a
+partir da detecção da queda) e, entre parênteses, quanto tempo ela levou. Como as ações
+rodam ao mesmo tempo, as linhas saem na ordem em que cada uma terminou. Exemplo (valores
+ilustrativos, montados com as durações medidas em quedas reais):
 
 ```text
 2026-12-17 21:44:33.880  === MODO BATERIA: QUEDA DE ENERGIA (entrada 0,00 V, bateria 100,21%, saida 62,00) ===
-2026-12-17 21:44:34.048    [+  167 ms] Limite de FPS (RivaTuner Statistics Server): 5 fps (166 ms)
-2026-12-17 21:44:34.198    [+  317 ms] MSI Afterburner: comando do perfil 2 enviado
-2026-12-17 21:44:34.291    [+  411 ms] Esquema de energia: Economia de energia (91 ms)
-2026-12-17 21:44:34.292    [+  412 ms] Brilho do monitor: 0 (64 ms)
-2026-12-17 21:44:34.868    [+  988 ms] MSI Afterburner: perfil 2 aplicado (817 ms)
-2026-12-17 21:44:34.889    [+ 1008 ms] Janela de hibernacao: exibida (atalho Pause) (17 ms)
-2026-12-17 21:44:34.890    [+ 1009 ms] Modo bateria concluido
+2026-12-17 21:44:33.886    [+    6 ms] MSI Afterburner: comando do perfil 2 enviado
+2026-12-17 21:44:33.950    [+   70 ms] Brilho do monitor: 0 (64 ms)
+2026-12-17 21:44:33.977    [+   97 ms] Esquema de energia: Economia de energia (91 ms)
+2026-12-17 21:44:34.052    [+  172 ms] Limite de FPS (RivaTuner Statistics Server): 20 fps (166 ms)
+2026-12-17 21:44:34.560    [+  680 ms] MSI Afterburner: perfil 2 aplicado (674 ms)
+2026-12-17 21:44:34.578    [+  698 ms] Janela de hibernacao: exibida (atalho Pause) (17 ms)
+2026-12-17 21:44:34.579    [+  699 ms] Modo bateria concluido
 ```
 
 ## Estrutura do projeto
