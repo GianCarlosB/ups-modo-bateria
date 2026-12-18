@@ -17,6 +17,8 @@
 #      para gravar menos memoria no disco
 # Quando a energia volta, tudo volta as configuracoes do modo rede, lendo antes
 # cada item e alterando so o que estiver diferente, e a janela de hibernacao fecha.
+# Ao voltar da hibernacao, reaplica o modo do momento: o modo bateria inteiro, com
+# a janela, se a queda continua, ou o modo rede, se a energia voltou.
 # Ao iniciar com energia normal, aplica as configuracoes do modo rede (para nao
 # ficar preso no modo economia depois de desligar o PC durante uma queda),
 # pulando o que ja estiver correto.
@@ -1481,6 +1483,14 @@ while ($true) {
     if ($script:hibernacaoPronta -and [Hibernacao]::Solicitada -and ($agoraUtc - $ultimaVolta).TotalSeconds -gt 5) {
         [Hibernacao]::Solicitada = $false
         Escrever-Log "=== HIBERNACAO: PC RETOMADO (hibernado por cerca de $(Texto-Duracao ($agoraUtc - $ultimaVolta).TotalSeconds)) ==="
+        # O script volta de onde parou, ainda no modo bateria, mas o PC nao esta mais
+        # como ele deixou: antes de hibernar o esquema foi trocado, a janela e o atalho
+        # foram desativados, e o monitor pode ter voltado ao proprio brilho. A proxima
+        # leitura reaplica o modo do momento: o modo bateria inteiro, com a janela, se a
+        # queda continua, ou o modo rede, se a energia voltou.
+        if ($null -ne $estadoAtual) { $estadoAtual = "retomado" }
+        $candidato = $null
+        $contagem  = 0
     }
     $ultimaVolta = $agoraUtc
 
@@ -1511,7 +1521,8 @@ while ($true) {
         $estadoAtual = $leitura
 
         if ($leitura -eq "bateria") {
-            Iniciar-Troca "=== MODO BATERIA: QUEDA DE ENERGIA ($(Resumo-Nobreak $r)) ==="
+            $titulo = if ($anterior -eq "retomado") { "QUEDA CONTINUA APOS RETOMAR" } else { "QUEDA DE ENERGIA" }
+            Iniciar-Troca "=== MODO BATERIA: $titulo ($(Resumo-Nobreak $r)) ==="
             Aplicar-ModoBateria                            # sem leituras previas
             Concluir-Troca "Modo bateria concluido"
         } elseif ($null -ne $anterior) {

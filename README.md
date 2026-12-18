@@ -39,6 +39,11 @@ quando as quatro terminam, com sucesso ou não. O script espera no máximo 2 s
 Na inicialização, o script prepara o código dessas ações e o disparo do MSI Afterburner,
 para a primeira queda não pagar o custo da primeira chamada.
 
+Ao ligar o PC hibernado, o script reaplica o modo do momento. Se a queda continua, aplica de
+novo o modo bateria inteiro, com a janela e o atalho: antes de hibernar o esquema foi
+trocado, e o monitor pode ter voltado ao próprio brilho. Se a energia já voltou, aplica o
+modo rede.
+
 ### Modo rede (energia restabelecida)
 
 Tudo volta às configurações do modo rede definidas no arquivo de configuração, inclusive o
