@@ -28,7 +28,8 @@ Aplicado na hora, sem nenhuma leitura prévia:
    jogo. Enquanto ela está aberta, o atalho configurado (padrão: `Pause`) hiberna o PC de
    qualquer lugar, inclusive dentro do jogo. Antes de hibernar, o script ativa o esquema
    "Alto desempenho" (a hibernação compacta a memória usando a CPU) e fecha à força os
-   programas configurados (padrão: Google Chrome) para gravar menos memória no disco.
+   programas configurados (padrão: Google Chrome; o arquivo de exemplo também inclui o
+   Microsoft Edge) para gravar menos memória no disco.
 
 As ações 1 a 4 começam ao mesmo tempo, em segundo plano, e a janela de hibernação aparece
 quando as quatro terminam. Na inicialização, o script prepara o código dessas ações e o
@@ -165,7 +166,7 @@ As configurações ficam em `ups_modo_bateria.json`, na mesma pasta do script. E
 | `hibernacao.ativo` | `-OferecerHibernacao` | Liga/desliga a janela "Hibernar agora" |
 | `hibernacao.atalho` | `-AtalhoHibernacao` | Tecla que hiberna (ex.: `Pause`, `F12`, `Ctrl+Alt+H`; vazio = sem atalho) |
 | `hibernacao.antesDeHibernar.esquemaEnergia` | `-EsquemaAntesDeHibernar` | GUID do esquema ativado antes de hibernar (vazio = não troca) |
-| `hibernacao.antesDeHibernar.fecharProgramas` | `-FecharAntesDeHibernar` | Processos fechados à força antes de hibernar (no parâmetro, separados por vírgula) |
+| `hibernacao.antesDeHibernar.fecharProgramas` | `-FecharAntesDeHibernar` | Processos fechados à força antes de hibernar (padrão: `chrome`; o arquivo de exemplo também traz `msedge`, o Microsoft Edge; no parâmetro, separados por vírgula) |
 | `inicializacao.aplicarModoRede` | `-AplicarRedeAoIniciar` | Aplica o modo rede ao iniciar com energia normal |
 | `log.arquivo` | `-Log` | Pasta e nome base do log (vazio = pasta `logs` ao lado do script) |
 | `log.mesesMantidos` | `-MesesLogMantidos` | Quantos arquivos mensais manter (0 = todos) |

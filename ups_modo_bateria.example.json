@@ -62,9 +62,9 @@
     "ativo": true,
     "atalho": "Pause",
     "antesDeHibernar": {
-      "_ajuda": "Executado logo antes de hibernar, para a hibernação terminar mais rápido. esquemaEnergia: GUID do esquema de energia ativado antes de hibernar (a hibernação compacta a memória usando a CPU, que fica no mínimo no esquema Economia de energia); vazio = não troca. fecharProgramas: nomes dos processos fechados à força para liberar memória, sem salvar nada (o Chrome oferece restaurar as abas ao abrir de novo); lista vazia = não fecha nenhum.",
+      "_ajuda": "Executado logo antes de hibernar, para a hibernação terminar mais rápido. esquemaEnergia: GUID do esquema de energia ativado antes de hibernar (a hibernação compacta a memória usando a CPU, que fica no mínimo no esquema Economia de energia); vazio = não troca. fecharProgramas: nomes dos processos fechados à força para liberar memória, sem salvar nada (o Chrome e o Edge oferecem restaurar as abas ao abrir de novo); \"chrome\" = Google Chrome, \"msedge\" = Microsoft Edge; lista vazia = não fecha nenhum.",
       "esquemaEnergia": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
-      "fecharProgramas": ["chrome"]
+      "fecharProgramas": ["chrome", "msedge"]
     }
   },
 
