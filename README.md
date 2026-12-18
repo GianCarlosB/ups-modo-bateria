@@ -30,9 +30,13 @@ O perfil do MSI Afterburner, o brilho e o esquema de energia são aplicados em p
 
 ### Modo rede (energia restabelecida)
 
-Tudo volta às configurações do modo rede. Antes de alterar, o script lê o estado atual de
-cada item e só muda o que estiver diferente. O brilho volta ao valor de antes da queda, e
-a janela de hibernação fecha sozinha.
+Tudo volta às configurações do modo rede definidas no arquivo de configuração, inclusive o
+brilho do monitor e o esquema de energia. Antes de alterar, o script lê o estado atual de
+cada item e só muda o que estiver diferente. A janela de hibernação fecha sozinha.
+
+Com energia normal, o script não fica relendo brilho, esquema de energia ou limite de FPS:
+a única leitura contínua é a do nobreak. Para mudar os valores normais, altere o arquivo
+de configuração.
 
 ### Na inicialização
 
@@ -149,8 +153,7 @@ As configurações ficam em `ups_modo_bateria.json`, na mesma pasta do script. E
 | `esquemaEnergia.modoRede.esquema` | `-EsquemaRede` | GUID do esquema com energia normal |
 | `esquemaEnergia.modoBateria.esquema` | `-EsquemaBateria` | GUID do esquema na queda de energia |
 | `brilhoMonitor.ativo` | `-AjustarBrilho` | Liga/desliga o ajuste de brilho |
-| `brilhoMonitor.releituraSeg` | `-ReleituraBrilhoSeg` | A cada quantos segundos o brilho é relido com energia normal |
-| `brilhoMonitor.modoRede.brilho` | `-BrilhoRede` | Brilho (0 a 100) usado se não der para ler o de antes da queda |
+| `brilhoMonitor.modoRede.brilho` | `-BrilhoRede` | Brilho (0 a 100) com energia normal, aplicado ao iniciar e ao voltar da queda |
 | `brilhoMonitor.modoBateria.brilho` | `-BrilhoBateria` | Brilho (0 a 100) na queda de energia |
 | `hibernacao.ativo` | `-OferecerHibernacao` | Liga/desliga a janela "Hibernar agora" |
 | `hibernacao.atalho` | `-AtalhoHibernacao` | Tecla que hiberna (ex.: `Pause`, `F12`, `Ctrl+Alt+H`; vazio = sem atalho) |

@@ -47,9 +47,8 @@
   },
 
   "brilhoMonitor": {
-    "_ajuda": "ativo: false desliga o ajuste de brilho (DDC/CI). releituraSeg: a cada quantos segundos o brilho atual é relido com energia normal. brilho: 0 a 100. Ao voltar da queda, o script restaura o brilho de antes da queda e usa o brilho do modoRede só se não conseguir lê-lo; ao iniciar, usa o brilho do modoRede.",
+    "_ajuda": "ativo: false desliga o ajuste de brilho (DDC/CI). brilho: 0 a 100. O brilho do modoRede é aplicado ao iniciar o script e ao voltar da queda; para mudar o brilho normal do monitor, altere este valor.",
     "ativo": true,
-    "releituraSeg": 60,
     "modoRede": {
       "brilho": 90
     },

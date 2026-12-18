@@ -65,7 +65,6 @@ param(
     [string]$MsiAfterburner = "${env:ProgramFiles(x86)}\MSI Afterburner\MSIAfterburner.exe",
     [bool]$TrocarEsquema = $true,
     [bool]$AjustarBrilho = $true,
-    [int]$ReleituraBrilhoSeg = 60,       # releitura do brilho com energia normal
     [bool]$OferecerHibernacao = $true,   # janela "Hibernar agora" no fim do modo bateria
     [string]$AtalhoHibernacao = "Pause", # tecla que hiberna enquanto a janela esta aberta ("" = sem atalho)
     # Antes de hibernar: esquema de energia para acelerar a hibernacao ("" = nao troca)
@@ -77,7 +76,7 @@ param(
     [int]$FpsRede = 165,                                              # limite de FPS do RivaTuner Statistics Server (0 = sem limite)
     [string]$PerfilRede = "1",                                        # perfil do MSI Afterburner (1 a 5)
     [string]$EsquemaRede = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",    # Alto desempenho
-    [int]$BrilhoRede = 90,               # so se nao der para ler o brilho antes da queda
+    [int]$BrilhoRede = 90,               # aplicado ao iniciar e ao voltar da queda
 
     # ----- Modo bateria (queda de energia) -----
     [int]$FpsBateria = 20,
@@ -139,7 +138,6 @@ $mapaConfig = [ordered]@{
     "esquemaEnergia.modoRede.esquema"                 = "EsquemaRede"
     "esquemaEnergia.modoBateria.esquema"              = "EsquemaBateria"
     "brilhoMonitor.ativo"                             = "AjustarBrilho"
-    "brilhoMonitor.releituraSeg"                      = "ReleituraBrilhoSeg"
     "brilhoMonitor.modoRede.brilho"                   = "BrilhoRede"
     "brilhoMonitor.modoBateria.brilho"                = "BrilhoBateria"
     "hibernacao.ativo"                                = "OferecerHibernacao"
@@ -390,8 +388,6 @@ public static class RivaTunerStatisticsServer {
     $script:rivaTunerStatisticsServerDisponivel = $true
 }
 
-$script:fpsConhecido = -1   # ultimo limite de FPS conhecido (lido com energia normal ou aplicado)
-
 function Texto-Fps([int]$fps) { if ($fps -eq 0) { "sem limite" } elseif ($fps -lt 0) { "?" } else { "$fps fps" } }
 
 function Ler-LimiteFps {
@@ -410,14 +406,12 @@ function Definir-LimiteFps([int]$fps, [switch]$LerAntes) {
     if ($LerAntes) {
         $de = Ler-LimiteFps
         if ($de -eq $fps) {
-            $script:fpsConhecido = $de
             Log-Acao "Limite de FPS (RivaTuner Statistics Server): ja estava em $(Texto-Fps $fps) (lido em $($t.ElapsedMilliseconds) ms)"
             return
         }
     }
     try {
         if ([RivaTunerStatisticsServer]::DefinirLimite($fps)) {
-            $script:fpsConhecido = $fps
             if ($LerAntes) {
                 Log-Acao ("Limite de FPS (RivaTuner Statistics Server): {0} -> {1} ({2} ms)" -f (Texto-Fps $de), (Texto-Fps $fps), $t.ElapsedMilliseconds)
             } else {
@@ -536,18 +530,10 @@ function Nome-Esquema([string]$guid) {
 }
 function Esquema-Atual { return [EsquemaEnergia]::Atual().ToString() }
 
-$script:esquemaAntesDaQueda = $null
-$script:esquemaConhecido    = $null                   # ultimo esquema conhecido (lido com energia normal ou aplicado)
-$script:cronoValores        = [Diagnostics.Stopwatch]::StartNew()
-$script:brilhoAntesDaQueda  = -1
-$script:brilhoConhecido     = -1                      # ultimo brilho lido com energia normal
-$script:cronoBrilho         = [Diagnostics.Stopwatch]::StartNew()
-
 function Ativar-Esquema([string]$de, [string]$para) {
     $t = [Diagnostics.Stopwatch]::StartNew()
     $r = [EsquemaEnergia]::Ativar([guid]$para)
     if ($r -eq 0) {
-        $script:esquemaConhecido = $para
         if ($de) {
             Log-Acao ("Esquema de energia: {0} -> {1} ({2} ms)" -f (Nome-Esquema $de), (Nome-Esquema $para), $t.ElapsedMilliseconds)
         } else {
@@ -559,67 +545,47 @@ function Ativar-Esquema([string]$de, [string]$para) {
     return $false
 }
 
-# Modo bateria: aplica direto, sem leitura previa (o log mostra so o esquema aplicado).
-# Guarda o ultimo esquema conhecido para o caso de o esquema de rede nao existir.
+# Modo bateria: aplica direto, sem leitura previa (o log mostra so o esquema aplicado)
 function Entrar-EsquemaBateria {
     if (-not $TrocarEsquema) { return }
-    $script:esquemaAntesDaQueda = $script:esquemaConhecido
     [void](Ativar-Esquema "" $EsquemaBateria)
 }
 
-# Modo rede: le o esquema atual e so altera se for diferente
+# Modo rede: le o esquema atual e so altera se for diferente do configurado
 function Entrar-EsquemaRede {
     if (-not $TrocarEsquema) { return }
     $t = [Diagnostics.Stopwatch]::StartNew()
     $atual = Esquema-Atual
-    $script:esquemaConhecido = $atual
     if ($atual -eq $EsquemaRede) {
         Log-Acao "Esquema de energia: ja estava em $(Nome-Esquema $EsquemaRede) (lido em $($t.ElapsedMilliseconds) ms)"
         return
     }
-    if (-not (Ativar-Esquema $atual $EsquemaRede)) {
-        # Esquema de rede nao existe neste PC: volta para o que estava ativo antes da queda
-        if ($script:esquemaAntesDaQueda -and $script:esquemaAntesDaQueda -ne $EsquemaBateria) {
-            [void](Ativar-Esquema $atual $script:esquemaAntesDaQueda)
-        }
-    }
+    [void](Ativar-Esquema $atual $EsquemaRede)
 }
 
-# Rele o brilho de tempos em tempos (so com energia normal), para a queda nao
-# precisar esperar uma leitura do monitor
-# Com energia normal, mantem atualizados os valores que o modo bateria usa sem
-# ler na hora: brilho (para restaurar na volta) a cada $ReleituraBrilhoSeg e
-# esquema de energia (reserva, caso o esquema de rede nao exista) a cada 5 s.
-# Com -Forcar (inicializacao) tambem le o limite de FPS, para a situacao atual.
-function Atualizar-BrilhoConhecido([switch]$Forcar) {
-    if ($Forcar -and $script:rivaTunerStatisticsServerDisponivel) { $v = Ler-LimiteFps; if ($v -ge 0) { $script:fpsConhecido = $v } }
-    if ($Forcar -or ($TrocarEsquema -and $script:cronoValores.Elapsed.TotalSeconds -ge 5)) {
-        $script:esquemaConhecido = Esquema-Atual
-        $script:cronoValores.Restart()
-    }
-    if (-not $AjustarBrilho -and -not $Forcar) { return }
-    if ($Forcar -or $script:cronoBrilho.Elapsed.TotalSeconds -ge $ReleituraBrilhoSeg) {
-        $v = [Brilho]::Ler()
-        if ($v -ge 0) { $script:brilhoConhecido = $v }
-        $script:cronoBrilho.Restart()
+# Le o limite de FPS, o esquema de energia e o brilho do monitor atuais, so para
+# o log da inicializacao e para o modo teste. Com energia normal o script nao
+# rele nada alem do nobreak: na queda aplica direto os valores do modo bateria, e
+# na volta aplica os valores do modo rede do arquivo de configuracao.
+function Ler-SituacaoAtual {
+    [pscustomobject]@{
+        Fps     = Ler-LimiteFps      # -1 = nao foi possivel ler
+        Esquema = Esquema-Atual
+        Brilho  = [Brilho]::Ler()    # -1 = monitor sem resposta (DDC/CI)
     }
 }
 
 # Inicia o ajuste de brilho em segundo plano e devolve a tarefa (ou $null)
-#  Modo bateria: sem leitura previa (guarda o ultimo brilho conhecido para restaurar)
-#  Modo rede: le o brilho atual e so altera se for diferente
+#  Modo bateria: aplica direto, sem leitura previa
+#  Modo rede: le o brilho atual e so altera se for diferente do configurado
 function Iniciar-BrilhoBateria {
     if (-not $AjustarBrilho) { return $null }
-    if ($script:brilhoConhecido -ge 0 -and $script:brilhoConhecido -ne $BrilhoBateria) {
-        $script:brilhoAntesDaQueda = $script:brilhoConhecido
-    }
     return [Brilho]::AplicarAsync([uint32]$BrilhoBateria, $false)
 }
 
 function Iniciar-BrilhoRede {
     if (-not $AjustarBrilho) { return $null }
-    $alvo = if ($script:brilhoAntesDaQueda -ge 0) { $script:brilhoAntesDaQueda } else { $BrilhoRede }
-    return [Brilho]::AplicarAsync([uint32]$alvo, $true)
+    return [Brilho]::AplicarAsync([uint32]$BrilhoRede, $true)
 }
 
 # Espera o ajuste de brilho terminar e registra o resultado
@@ -630,18 +596,11 @@ function Concluir-Brilho($tarefa, [switch]$Rede) {
         Log-Acao "ERRO: o monitor nao aceitou o comando de brilho (DDC/CI ligado?)"
     } elseif (-not $r.Alterado) {
         Log-Acao "Brilho do monitor: ja estava em $($r.Para) (lido em $($r.Ms) ms)"
-        $script:brilhoConhecido = $r.Para
     } elseif ($Rede) {
         $de = if ($r.De -ge 0) { $r.De } else { "?" }
         Log-Acao ("Brilho do monitor: {0} -> {1} ({2} ms)" -f $de, $r.Para, $r.Ms)
-        $script:brilhoConhecido = $r.Para
     } else {
         Log-Acao ("Brilho do monitor: {0} ({1} ms)" -f $r.Para, $r.Ms)
-        $script:brilhoConhecido = $r.Para
-    }
-    if ($Rede) {
-        $script:brilhoAntesDaQueda = -1
-        $script:cronoBrilho.Restart()
     }
 }
 
@@ -1146,9 +1105,9 @@ function Aplicar-ModoRede($deteccao) {
 # ---------- Modo teste do modo bateria (sem MSI Afterburner) ----------
 if ($TestarEconomia) {
     $UsarMsiAfterburner = $false
-    Atualizar-BrilhoConhecido -Forcar
+    $situacao = Ler-SituacaoAtual
     Write-Host ("Limite de FPS: {0} | esquema de energia: {1} | brilho: {2}" -f `
-        (Texto-Fps $script:fpsConhecido), (Nome-Esquema $script:esquemaConhecido), $script:brilhoConhecido)
+        (Texto-Fps $situacao.Fps), (Nome-Esquema $situacao.Esquema), $(if ($situacao.Brilho -ge 0) { $situacao.Brilho } else { "?" }))
     Iniciar-Troca "=== TESTE: modo bateria ==="
     Aplicar-ModoBateria
     Concluir-Troca "Modo bateria aplicado"
@@ -1196,7 +1155,7 @@ if ($Medir) {
 }
 
 # ---------- Monitoramento ----------
-Atualizar-BrilhoConhecido -Forcar
+$situacao = Ler-SituacaoAtual
 
 # Situacao atual na inicializacao
 $leituraInicial = $null
@@ -1217,11 +1176,11 @@ if ($null -ne $leituraInicial -and $null -ne $leituraInicial.device.vars.vInput)
     Escrever-Item "Modo atual" "desconhecido"
     Escrever-Item "Nobreak" "sem resposta da API do Supervise ($url)"
 }
-Escrever-Item "Limite de FPS" $(if ($script:rivaTunerStatisticsServerDisponivel) { "$(Texto-Fps $script:fpsConhecido) (RivaTuner Statistics Server, perfil Global)" } else { $script:rivaTunerStatisticsServerMotivo })
+Escrever-Item "Limite de FPS" $(if ($script:rivaTunerStatisticsServerDisponivel) { "$(Texto-Fps $situacao.Fps) (RivaTuner Statistics Server, perfil Global)" } else { $script:rivaTunerStatisticsServerMotivo })
 $script:perfilDetectado = if ($UsarMsiAfterburner) { Detectar-Perfil } else { $null }
 Escrever-Item "MSI Afterburner" $(if ($script:perfilDetectado) { $script:perfilDetectado.Texto } else { "(troca de perfil desativada)" })
-Escrever-Item "Esquema de energia" (Nome-Esquema $script:esquemaConhecido)
-Escrever-Item "Brilho do monitor" $(if ($script:brilhoConhecido -ge 0) { "$($script:brilhoConhecido)" } else { "? (DDC/CI sem resposta)" })
+Escrever-Item "Esquema de energia" (Nome-Esquema $situacao.Esquema)
+Escrever-Item "Brilho do monitor" $(if ($situacao.Brilho -ge 0) { "$($situacao.Brilho)" } else { "? (DDC/CI sem resposta)" })
 Escrever-Item "Hibernacao" (Texto-Hibernacao)
 
 # Aplica o modo rede na inicializacao (energia normal), pulando o que ja estiver correto
@@ -1289,8 +1248,6 @@ while ($true) {
             if ($leitura -eq "rede") { Aplicar-RedeAoIniciar $r }
         }
     }
-
-    if ($estadoAtual -ne "bateria") { Atualizar-BrilhoConhecido }
 
     Start-Sleep -Milliseconds $IntervaloMs
 }
