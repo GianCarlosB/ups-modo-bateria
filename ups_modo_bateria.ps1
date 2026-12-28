@@ -875,16 +875,19 @@ function Concluir-Perfil($troca) {
     }
 }
 
-# Deteccao do perfil atual: o MSI Afterburner nao informa qual perfil esta ativo,
-# mas, enquanto esta aberto, publica numa memoria compartilhada (MACMSharedMemory)
-# os valores que tem aplicados na placa. O script le dela o limite de potencia, os
-# offsets de clock do nucleo e da memoria de video e o aumento de tensao (so
-# leitura, em menos de 1 ms) e compara com os mesmos campos de cada perfil salvo no
-# arquivo de perfis do MSI Afterburner (Profiles\VEN_10DE*.cfg: PowerLimit,
-# CoreClkBoost, MemClkBoost e CoreVoltageBoost). Um perfil so conta como aplicado se
-# os quatro baterem (clocks arredondados para MHz). Se o MSI Afterburner estiver
-# fechado, a leitura falhar ou nenhum perfil (ou mais de um) bater, o modo rede
-# envia o perfil por seguranca.
+# Verificacao do perfil do modo rede: o MSI Afterburner nao informa qual perfil esta
+# ativo, mas, enquanto esta aberto, publica numa memoria compartilhada
+# (MACMSharedMemory) os valores que tem aplicados na placa. O script le dela o limite
+# de potencia, o offset de clock da memoria de video, o aumento de tensao e a curva VF
+# do nucleo (so leitura, em menos de 1 ms) e compara com os mesmos campos do perfil
+# do modo rede no arquivo de perfis do MSI Afterburner (Profiles\VEN_10DE*.cfg:
+# PowerLimit, MemClkBoost, CoreVoltageBoost e VFCurve). Se tudo bater, o perfil ja
+# esta aplicado e nao e enviado; se algo for diferente ou nao der para verificar
+# (MSI Afterburner fechado, perfil nao salvo, erro de leitura), o perfil e enviado.
+# O nucleo e comparado pela curva, e nao pelo controle de offset do nucleo
+# (CoreClkBoost): com curva personalizada, o MSI Afterburner recalcula esse controle a
+# partir da curva quando aplica as configuracoes ao iniciar com o Windows (um perfil
+# salvo com +90 MHz apareceu como -810 MHz, o offset do topo da curva dele).
 if ($UsarMsiAfterburner -and -not ("MemoriaAfterburner" -as [type])) {
 Add-Type -TypeDefinition @"
 using System;
@@ -894,9 +897,9 @@ public class ValoresAfterburner {
     public bool Lido;
     public string Erro = "";
     public int Potencia;         // limite de potencia, em %
-    public int NucleoKhz;        // offset do clock do nucleo, em kHz
     public int MemoriaKhz;       // offset do clock da memoria de video, em kHz
     public int Tensao;           // aumento de tensao, em %
+    public int[] CurvaKhz;       // offset de cada ponto da curva VF do nucleo, em kHz (null se ausente)
 }
 
 public static class MemoriaAfterburner {
@@ -905,7 +908,10 @@ public static class MemoriaAfterburner {
     const int ENCERRADA  = 0xDEAD;       // assinatura de memoria desativada (MSI Afterburner fechando)
     // Posicao de cada valor atual (em inteiros de 4 bytes) na entrada da placa, na
     // versao 2 da memoria (conferida na 2.3 com os perfis salvos de uma RTX 3070)
-    const int TENSAO = 31, POTENCIA = 43, NUCLEO = 47, MEMORIA = 51;
+    const int TENSAO = 31, POTENCIA = 43, MEMORIA = 51;
+    // Curva VF do nucleo: quantidade de pontos e, a partir da posicao seguinte, a tensao
+    // (uV), a frequencia base (kHz) e o offset (kHz) de cada ponto
+    const int CURVA_PONTOS = 71, CURVA_INICIO = 72, MAX_PONTOS = 256;
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern IntPtr OpenFileMapping(uint acesso, bool herdar, string nome);
@@ -946,8 +952,13 @@ public static class MemoriaAfterburner {
             }
             r.Tensao     = Marshal.ReadInt32(p, cabecalho + TENSAO * 4);
             r.Potencia   = Marshal.ReadInt32(p, cabecalho + POTENCIA * 4);
-            r.NucleoKhz  = Marshal.ReadInt32(p, cabecalho + NUCLEO * 4);
             r.MemoriaKhz = Marshal.ReadInt32(p, cabecalho + MEMORIA * 4);
+            int pontos = entrada >= (CURVA_INICIO * 4) ? Marshal.ReadInt32(p, cabecalho + CURVA_PONTOS * 4) : 0;
+            if (pontos > 0 && pontos <= MAX_PONTOS && entrada >= (CURVA_INICIO + pontos * 3) * 4) {
+                r.CurvaKhz = new int[pontos];
+                for (int i = 0; i < pontos; i++)
+                    r.CurvaKhz[i] = Marshal.ReadInt32(p, cabecalho + (CURVA_INICIO + i * 3 + 2) * 4);
+            }
             r.Lido = true;
         } catch (Exception e) {
             r.Erro = "erro ao ler a memoria do MSI Afterburner: " + e.Message;
@@ -957,101 +968,107 @@ public static class MemoriaAfterburner {
         }
         return r;
     }
+
+    // Offsets (MHz) da curva VF salva num perfil (campo VFCurve do arquivo de perfis, em
+    // hexadecimal: cabecalho de 12 bytes, com a quantidade de pontos nos bytes 4 a 7, e
+    // por ponto a tensao, a frequencia base e o offset, em float). null se for invalida.
+    public static float[] CurvaDoPerfil(string hex) {
+        if (string.IsNullOrEmpty(hex) || hex.Length % 2 != 0 || hex.Length < 24) return null;
+        byte[] b = new byte[hex.Length / 2];
+        try {
+            for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        } catch { return null; }
+        int pontos = BitConverter.ToInt32(b, 4);
+        if (pontos <= 0 || pontos > MAX_PONTOS || b.Length < 12 + pontos * 12) return null;
+        float[] offsets = new float[pontos];
+        for (int i = 0; i < pontos; i++) offsets[i] = BitConverter.ToSingle(b, 12 + i * 12 + 8);
+        return offsets;
+    }
+
+    // Quantos pontos da curva lida diferem da curva do perfil (mais de 1 MHz);
+    // -1 se as duas tiverem quantidades de pontos diferentes
+    public static int PontosDiferentes(int[] curvaKhz, float[] perfilMhz) {
+        if (curvaKhz == null || perfilMhz == null || curvaKhz.Length != perfilMhz.Length) return -1;
+        int n = 0;
+        for (int i = 0; i < curvaKhz.Length; i++)
+            if (Math.Abs(curvaKhz[i] / 1000.0 - perfilMhz[i]) > 1.0) n++;
+        return n;
+    }
 }
 "@
 }
 
 function Numero-Perfil([string]$p) { if ($p -match '(\d)$') { [int]$Matches[1] } else { $null } }
 
-# Valores de um perfil, com os clocks em MHz (arredondados), para comparar e mostrar no log
-function Valores-Perfil([int]$potencia, [int]$nucleoKhz, [int]$memoriaKhz, [int]$tensao) {
-    [pscustomobject]@{
-        Potencia = $potencia
-        Nucleo   = [int][math]::Round($nucleoKhz / 1000.0)
-        Memoria  = [int][math]::Round($memoriaKhz / 1000.0)
-        Tensao   = $tensao
-    }
-}
+function Texto-Mhz([int]$khz) { "{0:+0;-0;0} MHz" -f [int][math]::Round($khz / 1000.0) }
 
-function Mesmos-Valores($a, $b) {
-    $a.Potencia -eq $b.Potencia -and $a.Nucleo -eq $b.Nucleo -and $a.Memoria -eq $b.Memoria -and $a.Tensao -eq $b.Tensao
-}
-
-function Texto-Valores($v) {
-    "potencia {0}%, nucleo {1:+0;-0;0} MHz, memoria {2:+0;-0;0} MHz, tensao {3}%" -f $v.Potencia, $v.Nucleo, $v.Memoria, $v.Tensao
-}
-
-function Ler-PerfisSalvos {
-    # Devolve @{ numeroDoPerfil = valores } dos perfis salvos no arquivo de perfis do
-    # MSI Afterburner; perfis sem algum dos quatro campos ficam de fora
-    $perfis = @{}
+# Campos de um perfil no arquivo de perfis do MSI Afterburner (@{} se o perfil nao
+# estiver salvo; $null se o arquivo nao existir)
+function Ler-CamposPerfil([int]$numero) {
     $pasta = Join-Path (Split-Path -Parent $MsiAfterburner) "Profiles"
     $arq = Get-ChildItem -Path $pasta -Filter "VEN_10DE*.cfg" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $arq) { return $perfis }
-    $campos = @{}; $secao = $null
-    try { $linhas = [IO.File]::ReadAllLines($arq.FullName) } catch { return $perfis }
-    foreach ($l in $linhas) {
-        if ($l -match '^\[Profile(\d)\]') { $secao = [int]$Matches[1]; $campos[$secao] = @{}; continue }
-        if ($l -match '^\[') { $secao = $null; continue }
-        if ($null -ne $secao -and $l -match '^(PowerLimit|CoreClkBoost|MemClkBoost|CoreVoltageBoost)=(-?\d+)\s*$') {
-            $campos[$secao][$Matches[1]] = [int]$Matches[2]
-        }
+    if (-not $arq) { return $null }
+    $campos = @{}
+    $naSecao = $false
+    foreach ($l in [IO.File]::ReadAllLines($arq.FullName)) {
+        if ($l.StartsWith("[")) { $naSecao = ($l.Trim() -eq "[Profile$numero]"); continue }
+        if ($naSecao -and $l -match '^(\w+)=(.*)$') { $campos[$Matches[1]] = $Matches[2].Trim() }
     }
-    foreach ($n in $campos.Keys) {
-        $c = $campos[$n]
-        if ($c.Count -eq 4) { $perfis[$n] = Valores-Perfil $c.PowerLimit $c.CoreClkBoost $c.MemClkBoost $c.CoreVoltageBoost }
-    }
-    return $perfis
+    return $campos
 }
 
-# Perfil: numero do perfil identificado (ou $null). Valores: texto dos valores lidos
-# do MSI Afterburner (ou $null). Texto: resumo para o cabecalho e o log. Ms: duracao
-# da deteccao (memoria do MSI Afterburner + arquivo de perfis), mostrada no log.
-function Detectar-Perfil {
+# Aplicado: $true (o perfil do modo rede esta em vigor), $false (algum valor difere)
+# ou $null (nao deu para verificar). Texto: valores atuais da placa ou o motivo.
+# Ms: duracao da verificacao (memoria do MSI Afterburner + arquivo de perfis).
+function Verificar-PerfilRede {
     $t = [Diagnostics.Stopwatch]::StartNew()
-    $res = [pscustomobject]@{ Perfil = $null; Valores = $null; Texto = ""; Ms = $null }
+    $res = [pscustomobject]@{ Aplicado = $null; Texto = ""; Ms = $null }
+    $nome = Nome-Perfil $PerfilRede
     try {
         $lidos = [MemoriaAfterburner]::Ler()
         if (-not $lidos.Lido) { $res.Texto = $lidos.Erro; return $res }
-        $atual = Valores-Perfil $lidos.Potencia $lidos.NucleoKhz $lidos.MemoriaKhz $lidos.Tensao
-        $res.Valores = Texto-Valores $atual
-        $perfis = Ler-PerfisSalvos
-        if ($perfis.Count -eq 0) { $res.Texto = "arquivo de perfis nao encontrado; $($res.Valores)"; return $res }
-        $iguais = @($perfis.Keys | Where-Object { Mesmos-Valores $perfis[$_] $atual } | Sort-Object)
-        if ($iguais.Count -eq 1) {
-            $res.Perfil = $iguais[0]
-            $res.Texto  = "perfil $($iguais[0]) ($($res.Valores))"
-        } elseif ($iguais.Count -gt 1) {
-            $res.Texto = "indefinido: perfis $($iguais -join ', ') tem os mesmos valores ($($res.Valores))"
-        } else {
-            $res.Texto = "nenhum perfil salvo com $($res.Valores)"
-        }
+        $campos = Ler-CamposPerfil (Numero-Perfil $PerfilRede)
+        if ($null -eq $campos) { $res.Texto = "arquivo de perfis nao encontrado"; return $res }
+        $faltam = @("PowerLimit", "MemClkBoost", "CoreVoltageBoost", "VFCurve" | Where-Object { "$($campos[$_])" -notmatch '\S' })
+        if ($faltam.Count -eq 4) { $res.Texto = "$nome nao esta salvo no arquivo de perfis"; return $res }
+        if ($faltam.Count -gt 0) { $res.Texto = "$nome sem $($faltam -join ', ') no arquivo de perfis"; return $res }
+        $curva = [MemoriaAfterburner]::CurvaDoPerfil($campos.VFCurve)
+        if ($null -eq $curva) { $res.Texto = "curva VF do $nome invalida no arquivo de perfis"; return $res }
+        if ($null -eq $lidos.CurvaKhz) { $res.Texto = "curva VF nao encontrada na memoria do MSI Afterburner"; return $res }
+
+        $curvaIgual = [MemoriaAfterburner]::PontosDiferentes($lidos.CurvaKhz, $curva) -eq 0
+        $res.Aplicado = $lidos.Potencia -eq [int]$campos.PowerLimit -and
+                        (Texto-Mhz $lidos.MemoriaKhz) -eq (Texto-Mhz ([int]$campos.MemClkBoost)) -and
+                        $lidos.Tensao -eq [int]$campos.CoreVoltageBoost -and $curvaIgual
+        # Valores atuais da placa (a curva so pode ser mostrada como igual ou diferente da do perfil)
+        $res.Texto = "potencia $($lidos.Potencia)%, memoria $(Texto-Mhz $lidos.MemoriaKhz), tensao $($lidos.Tensao)%, " +
+                     "curva do nucleo $(if ($curvaIgual) { 'igual' } else { 'diferente' })"
         return $res
     } catch {
-        $res.Texto = "erro na deteccao: $($_.Exception.Message)"
+        $res.Texto = "erro na verificacao: $($_.Exception.Message)"
         return $res
     } finally {
         $res.Ms = $t.ElapsedMilliseconds
     }
 }
 
-# Modo rede: detecta o perfil atual (leitura) e so envia o comando se for diferente.
-# Na inicializacao recebe a deteccao feita para o cabecalho do log (o tempo mostrado
-# e o dela). Devolve a troca iniciada (ou $null).
-function Iniciar-PerfilRede($deteccao) {
+# Modo rede: verifica (leitura) se o perfil do modo rede ja esta aplicado e so envia o
+# comando se nao estiver ou se nao der para verificar. Na inicializacao recebe a
+# verificacao feita para o cabecalho do log (o tempo mostrado e o dela). Devolve a
+# troca iniciada (ou $null).
+function Iniciar-PerfilRede($verificacao) {
     if (-not $UsarMsiAfterburner) { return $null }
-    if ($null -eq $deteccao) { $deteccao = Detectar-Perfil }
-    $lido = if ($null -ne $deteccao.Ms) { ", lido em $($deteccao.Ms) ms" } else { "" }
-    if ($null -ne $deteccao.Perfil -and $deteccao.Perfil -eq (Numero-Perfil $PerfilRede)) {
-        Log-Acao "MSI Afterburner: $(Nome-Perfil $PerfilRede) ja estava aplicado ($($deteccao.Valores)$lido)"
+    if ($null -eq $verificacao) { $verificacao = Verificar-PerfilRede }
+    $nome = Nome-Perfil $PerfilRede
+    $detalhe = "$($verificacao.Texto), lido em $($verificacao.Ms) ms"
+    if ($verificacao.Aplicado -eq $true) {
+        Log-Acao "MSI Afterburner: $nome ja estava aplicado ($detalhe)"
         return $null
     }
-    if ($null -ne $deteccao.Perfil) {
-        Log-Acao ("MSI Afterburner: perfil atual detectado = perfil {0} ({1}{2}); enviando o {3}" -f
-            $deteccao.Perfil, $deteccao.Valores, $lido, (Nome-Perfil $PerfilRede))
+    if ($verificacao.Aplicado -eq $false) {
+        Log-Acao "MSI Afterburner: $nome nao estava aplicado ($detalhe); enviando o $nome"
     } else {
-        Log-Acao ("MSI Afterburner: perfil atual nao identificado ({0}{1}); enviando o {2} por seguranca" -f
-            $deteccao.Texto, $lido, (Nome-Perfil $PerfilRede))
+        Log-Acao "MSI Afterburner: nao foi possivel verificar o $nome ($detalhe); enviando o $nome por seguranca"
     }
     return Iniciar-Perfil $PerfilRede
 }
@@ -1445,11 +1462,11 @@ function Aplicar-ModoBateria {
     Mostrar-JanelaHibernacao                       # janela de hibernacao, depois das acoes
 }
 
-function Aplicar-ModoRede($deteccao) {
+function Aplicar-ModoRede($verificacao) {
     $fps     = Iniciar-LimiteFps $FpsRede -LerAntes       # cada acao le o valor atual
     $esquema = Iniciar-Esquema $EsquemaRede -LerAntes     # e so altera o que estiver
     $brilho  = Iniciar-Brilho $BrilhoRede -LerAntes       # diferente da configuracao
-    $perfil  = Iniciar-PerfilRede $deteccao               # detecta o perfil (memoria do MSI Afterburner) enquanto as outras rodam
+    $perfil  = Iniciar-PerfilRede $verificacao            # confere o perfil (memoria do MSI Afterburner) enquanto as outras rodam
     Concluir-Esquema $esquema
     Concluir-Brilho $brilho
     Concluir-LimiteFps $fps
@@ -1555,10 +1572,10 @@ if ($null -ne $leituraInicial -and $null -ne $leituraInicial.vInput) {
     Escrever-Item "Nobreak" "sem resposta da API do Supervise ($url)"
 }
 Escrever-Item "Limite de FPS" $(if ($script:rivaTunerStatisticsServerDisponivel) { "$(Texto-Fps $situacao.Fps) (RivaTuner Statistics Server, perfil Global)" } else { $script:rivaTunerStatisticsServerMotivo })
-$script:perfilDetectado = if ($UsarMsiAfterburner) { Detectar-Perfil } else { $null }
-Escrever-Item "MSI Afterburner" $(if (-not $script:perfilDetectado) { "(troca de perfil desativada)" }
-    elseif ($null -ne $script:perfilDetectado.Perfil) { $script:perfilDetectado.Texto }
-    else { "perfil atual nao identificado ($($script:perfilDetectado.Texto))" })
+$script:perfilRedeVerificado = if ($UsarMsiAfterburner) { Verificar-PerfilRede } else { $null }
+Escrever-Item "MSI Afterburner" $(if (-not $script:perfilRedeVerificado) { "(troca de perfil desativada)" } else {
+    $situacaoPerfil = switch ($script:perfilRedeVerificado.Aplicado) { $true { "aplicado" } $false { "nao aplicado" } default { "nao verificado" } }
+    "$(Nome-Perfil $PerfilRede) do modo rede $situacaoPerfil ($($script:perfilRedeVerificado.Texto))" })
 Escrever-Item "Esquema de energia" (Nome-Esquema $situacao.Esquema)
 Escrever-Item "Brilho do monitor" $(if ($situacao.Brilho -ge 0) { "$($situacao.Brilho)" } else { "? (DDC/CI sem resposta)" })
 Escrever-Item "Hibernacao" (Texto-Hibernacao)
@@ -1569,7 +1586,7 @@ function Aplicar-RedeAoIniciar($r) {
     if (-not $AplicarRedeAoIniciar -or $script:redeInicialAplicada) { return }
     $script:redeInicialAplicada = $true
     Iniciar-Troca "=== MODO REDE: APLICADO NA INICIALIZACAO ($(Resumo-Nobreak $r)) ==="
-    Aplicar-ModoRede $script:perfilDetectado       # usa a deteccao feita na situacao atual
+    Aplicar-ModoRede $script:perfilRedeVerificado  # usa a verificacao feita na situacao atual
     Concluir-Troca "Modo rede aplicado"
 }
 

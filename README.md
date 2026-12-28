@@ -53,13 +53,13 @@ brilho do monitor e o esquema de energia. As ações também rodam ao mesmo temp
 alterar, cada uma lê o estado atual e só muda o que estiver diferente. A janela de
 hibernação fecha sozinha.
 
-Para o MSI Afterburner, que não informa qual perfil está ativo, o script lê os valores que
-ele tem aplicados na placa (limite de potência, offsets de clock do núcleo e da memória e
-aumento de tensão, publicados por ele numa memória compartilhada enquanto está aberto) e
-compara com os mesmos campos de cada perfil salvo no arquivo de perfis dele
-(`Profiles\VEN_10DE*.cfg`). Só deixa de enviar o perfil do modo rede quando os quatro
-valores batem com ele; se o MSI Afterburner estiver fechado ou nenhum perfil (ou mais de um)
-bater, envia o perfil por segurança.
+Para o MSI Afterburner, que não informa qual perfil está ativo, o script confere se o perfil
+do modo rede já está aplicado: lê os valores que o MSI Afterburner tem aplicados na placa
+(limite de potência, offset de clock da memória, aumento de tensão e curva VF do núcleo,
+publicados por ele numa memória compartilhada enquanto está aberto) e compara com os mesmos
+campos desse perfil no arquivo de perfis dele (`Profiles\VEN_10DE*.cfg`). Só deixa de enviar
+o perfil quando tudo bate; se algo for diferente ou não der para conferir (MSI Afterburner
+fechado, por exemplo), envia o perfil.
 
 Com energia normal, o script não fica relendo brilho, esquema de energia ou limite de FPS:
 a única leitura contínua é a do nobreak. Para mudar os valores normais, altere o arquivo
@@ -85,7 +85,7 @@ Recursos opcionais (cada um pode ser desligado no arquivo de configuração):
 | --- | --- |
 | Limite de FPS | RivaTuner Statistics Server instalado |
 | Troca de perfil da placa de vídeo | MSI Afterburner com os perfis salvos (ex.: 1 = normal, 2 = economia) |
-| Detecção do perfil atual do MSI Afterburner | MSI Afterburner aberto, com placa NVIDIA (arquivo de perfis `VEN_10DE*.cfg`) |
+| Conferência do perfil do modo rede no MSI Afterburner | MSI Afterburner aberto, com placa NVIDIA (arquivo de perfis `VEN_10DE*.cfg`) |
 | Brilho do monitor | Monitor com DDC/CI ligado |
 | Janela de hibernação | Hibernação ativada no Windows (`powercfg /h on`) |
 
