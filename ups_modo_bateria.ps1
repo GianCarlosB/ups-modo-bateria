@@ -875,65 +875,160 @@ function Concluir-Perfil($troca) {
     }
 }
 
-# Deteccao do perfil atual: o MSI Afterburner nao informa o perfil ativo, entao o
-# script le o limite de potencia em vigor na placa (nvidia-smi, instalado com o
-# driver da NVIDIA; so leitura) e compara com o PowerLimit de cada perfil salvo
-# no arquivo de perfis do MSI Afterburner (Profiles\VEN_10DE*.cfg).
+# Deteccao do perfil atual: o MSI Afterburner nao informa qual perfil esta ativo,
+# mas, enquanto esta aberto, publica numa memoria compartilhada (MACMSharedMemory)
+# os valores que tem aplicados na placa. O script le dela o limite de potencia, os
+# offsets de clock do nucleo e da memoria de video e o aumento de tensao (so
+# leitura, em menos de 1 ms) e compara com os mesmos campos de cada perfil salvo no
+# arquivo de perfis do MSI Afterburner (Profiles\VEN_10DE*.cfg: PowerLimit,
+# CoreClkBoost, MemClkBoost e CoreVoltageBoost). Um perfil so conta como aplicado se
+# os quatro baterem (clocks arredondados para MHz). Se o MSI Afterburner estiver
+# fechado, a leitura falhar ou nenhum perfil (ou mais de um) bater, o modo rede
+# envia o perfil por seguranca.
+if ($UsarMsiAfterburner -and -not ("MemoriaAfterburner" -as [type])) {
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public class ValoresAfterburner {
+    public bool Lido;
+    public string Erro = "";
+    public int Potencia;         // limite de potencia, em %
+    public int NucleoKhz;        // offset do clock do nucleo, em kHz
+    public int MemoriaKhz;       // offset do clock da memoria de video, em kHz
+    public int Tensao;           // aumento de tensao, em %
+}
+
+public static class MemoriaAfterburner {
+    const uint FILE_MAP_READ = 4;
+    const int ASSINATURA = 0x4D41434D;   // "MACM"
+    const int ENCERRADA  = 0xDEAD;       // assinatura de memoria desativada (MSI Afterburner fechando)
+    // Posicao de cada valor atual (em inteiros de 4 bytes) na entrada da placa, na
+    // versao 2 da memoria (conferida na 2.3 com os perfis salvos de uma RTX 3070)
+    const int TENSAO = 31, POTENCIA = 43, NUCLEO = 47, MEMORIA = 51;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr OpenFileMapping(uint acesso, bool herdar, string nome);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr MapViewOfFile(IntPtr secao, uint acesso, uint deslocamentoAlto, uint deslocamentoBaixo, UIntPtr bytes);
+    [DllImport("kernel32.dll")]
+    static extern bool UnmapViewOfFile(IntPtr endereco);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+
+    // Le os valores da primeira placa; nao mantem nada aberto entre as leituras
+    public static ValoresAfterburner Ler() {
+        ValoresAfterburner r = new ValoresAfterburner();
+        IntPtr secao = OpenFileMapping(FILE_MAP_READ, false, "MACMSharedMemory");
+        if (secao == IntPtr.Zero) {
+            int erro = Marshal.GetLastWin32Error();
+            r.Erro = erro == 2 ? "MSI Afterburner fechado" : "memoria do MSI Afterburner inacessivel (erro " + erro + ")";
+            return r;
+        }
+        IntPtr p = IntPtr.Zero;
+        try {
+            p = MapViewOfFile(secao, FILE_MAP_READ, 0, 0, UIntPtr.Zero);
+            if (p == IntPtr.Zero) {
+                r.Erro = "memoria do MSI Afterburner inacessivel (erro " + Marshal.GetLastWin32Error() + ")";
+                return r;
+            }
+            int assinatura = Marshal.ReadInt32(p, 0);
+            int versao     = Marshal.ReadInt32(p, 4);
+            int cabecalho  = Marshal.ReadInt32(p, 8);
+            int placas     = Marshal.ReadInt32(p, 12);
+            int entrada    = Marshal.ReadInt32(p, 16);
+            if (assinatura == ENCERRADA) { r.Erro = "MSI Afterburner fechado"; return r; }
+            // Confere o formato antes de ler fora do cabecalho (um endereco invalido derrubaria o script)
+            if (assinatura != ASSINATURA || (versao >> 16) != 2 || placas < 1 ||
+                cabecalho < 20 || cabecalho > 4096 || entrada < (MEMORIA + 1) * 4 || entrada > 65536) {
+                r.Erro = string.Format("memoria do MSI Afterburner em formato inesperado (versao {0:X8})", versao);
+                return r;
+            }
+            r.Tensao     = Marshal.ReadInt32(p, cabecalho + TENSAO * 4);
+            r.Potencia   = Marshal.ReadInt32(p, cabecalho + POTENCIA * 4);
+            r.NucleoKhz  = Marshal.ReadInt32(p, cabecalho + NUCLEO * 4);
+            r.MemoriaKhz = Marshal.ReadInt32(p, cabecalho + MEMORIA * 4);
+            r.Lido = true;
+        } catch (Exception e) {
+            r.Erro = "erro ao ler a memoria do MSI Afterburner: " + e.Message;
+        } finally {
+            if (p != IntPtr.Zero) UnmapViewOfFile(p);
+            CloseHandle(secao);
+        }
+        return r;
+    }
+}
+"@
+}
+
 function Numero-Perfil([string]$p) { if ($p -match '(\d)$') { [int]$Matches[1] } else { $null } }
 
-function Ler-LimitePotencia {
-    # Devolve o limite de potencia em vigor, em % do limite padrao da placa, ou $null
-    $exe = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
-    if (-not $exe) { $exe = "$env:SystemRoot\System32\nvidia-smi.exe" }
-    if (-not (Test-Path $exe)) { return $null }
-    $ic = [Globalization.CultureInfo]::InvariantCulture
-    foreach ($campo in @("enforced.power.limit", "power.limit")) {
-        try {
-            $linha = & $exe "--query-gpu=$campo,power.default_limit" "--format=csv,noheader,nounits" 2>$null |
-                Select-Object -First 1
-            $partes = @("$linha".Split(',') | ForEach-Object { $_.Trim() })
-            if ($partes.Count -lt 2) { continue }
-            $atual  = [double]::Parse($partes[0], $ic)
-            $padrao = [double]::Parse($partes[1], $ic)
-            if ($padrao -gt 0) { return [int][math]::Round($atual / $padrao * 100) }
-        } catch { }
+# Valores de um perfil, com os clocks em MHz (arredondados), para comparar e mostrar no log
+function Valores-Perfil([int]$potencia, [int]$nucleoKhz, [int]$memoriaKhz, [int]$tensao) {
+    [pscustomobject]@{
+        Potencia = $potencia
+        Nucleo   = [int][math]::Round($nucleoKhz / 1000.0)
+        Memoria  = [int][math]::Round($memoriaKhz / 1000.0)
+        Tensao   = $tensao
     }
-    return $null
 }
 
-function Ler-LimitesPerfis {
-    # Devolve @{ numeroDoPerfil = PowerLimit } lido do arquivo de perfis do MSI Afterburner
-    $limites = @{}
+function Mesmos-Valores($a, $b) {
+    $a.Potencia -eq $b.Potencia -and $a.Nucleo -eq $b.Nucleo -and $a.Memoria -eq $b.Memoria -and $a.Tensao -eq $b.Tensao
+}
+
+function Texto-Valores($v) {
+    "potencia {0}%, nucleo {1:+0;-0;0} MHz, memoria {2:+0;-0;0} MHz, tensao {3}%" -f $v.Potencia, $v.Nucleo, $v.Memoria, $v.Tensao
+}
+
+function Ler-PerfisSalvos {
+    # Devolve @{ numeroDoPerfil = valores } dos perfis salvos no arquivo de perfis do
+    # MSI Afterburner; perfis sem algum dos quatro campos ficam de fora
+    $perfis = @{}
     $pasta = Join-Path (Split-Path -Parent $MsiAfterburner) "Profiles"
     $arq = Get-ChildItem -Path $pasta -Filter "VEN_10DE*.cfg" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $arq) { return $limites }
-    $secao = $null
-    foreach ($l in (Get-Content -Path $arq.FullName -ErrorAction SilentlyContinue)) {
-        if ($l -match '^\[Profile(\d)\]') { $secao = [int]$Matches[1]; continue }
+    if (-not $arq) { return $perfis }
+    $campos = @{}; $secao = $null
+    try { $linhas = [IO.File]::ReadAllLines($arq.FullName) } catch { return $perfis }
+    foreach ($l in $linhas) {
+        if ($l -match '^\[Profile(\d)\]') { $secao = [int]$Matches[1]; $campos[$secao] = @{}; continue }
         if ($l -match '^\[') { $secao = $null; continue }
-        if ($null -ne $secao -and $l -match '^PowerLimit=(\d+)') { $limites[$secao] = [int]$Matches[1] }
+        if ($null -ne $secao -and $l -match '^(PowerLimit|CoreClkBoost|MemClkBoost|CoreVoltageBoost)=(-?\d+)\s*$') {
+            $campos[$secao][$Matches[1]] = [int]$Matches[2]
+        }
     }
-    return $limites
+    foreach ($n in $campos.Keys) {
+        $c = $campos[$n]
+        if ($c.Count -eq 4) { $perfis[$n] = Valores-Perfil $c.PowerLimit $c.CoreClkBoost $c.MemClkBoost $c.CoreVoltageBoost }
+    }
+    return $perfis
 }
 
-# Ms: duracao da deteccao (nvidia-smi + arquivo de perfis), mostrada no log do modo rede
+# Perfil: numero do perfil identificado (ou $null). Valores: texto dos valores lidos
+# do MSI Afterburner (ou $null). Texto: resumo para o cabecalho e o log. Ms: duracao
+# da deteccao (memoria do MSI Afterburner + arquivo de perfis), mostrada no log.
 function Detectar-Perfil {
     $t = [Diagnostics.Stopwatch]::StartNew()
-    $res = [pscustomobject]@{ Perfil = $null; Limite = $null; Texto = ""; Ms = $null }
+    $res = [pscustomobject]@{ Perfil = $null; Valores = $null; Texto = ""; Ms = $null }
     try {
-        $res.Limite = Ler-LimitePotencia
-        if ($null -eq $res.Limite) { $res.Texto = "desconhecido (nao foi possivel ler o limite de potencia)"; return $res }
-        $limites = Ler-LimitesPerfis
-        if ($limites.Count -eq 0) { $res.Texto = "desconhecido (arquivo de perfis nao encontrado; limite de potencia $($res.Limite)%)"; return $res }
-        $iguais = @($limites.Keys | Where-Object { [math]::Abs($limites[$_] - $res.Limite) -le 1 } | Sort-Object)
+        $lidos = [MemoriaAfterburner]::Ler()
+        if (-not $lidos.Lido) { $res.Texto = $lidos.Erro; return $res }
+        $atual = Valores-Perfil $lidos.Potencia $lidos.NucleoKhz $lidos.MemoriaKhz $lidos.Tensao
+        $res.Valores = Texto-Valores $atual
+        $perfis = Ler-PerfisSalvos
+        if ($perfis.Count -eq 0) { $res.Texto = "arquivo de perfis nao encontrado; $($res.Valores)"; return $res }
+        $iguais = @($perfis.Keys | Where-Object { Mesmos-Valores $perfis[$_] $atual } | Sort-Object)
         if ($iguais.Count -eq 1) {
             $res.Perfil = $iguais[0]
-            $res.Texto  = "perfil $($iguais[0]) (limite de potencia $($res.Limite)%)"
+            $res.Texto  = "perfil $($iguais[0]) ($($res.Valores))"
         } elseif ($iguais.Count -gt 1) {
-            $res.Texto = "indefinido: perfis $($iguais -join ', ') tem o mesmo limite de potencia ($($res.Limite)%)"
+            $res.Texto = "indefinido: perfis $($iguais -join ', ') tem os mesmos valores ($($res.Valores))"
         } else {
-            $res.Texto = "nenhum perfil salvo (limite de potencia $($res.Limite)%)"
+            $res.Texto = "nenhum perfil salvo com $($res.Valores)"
         }
+        return $res
+    } catch {
+        $res.Texto = "erro na deteccao: $($_.Exception.Message)"
         return $res
     } finally {
         $res.Ms = $t.ElapsedMilliseconds
@@ -948,12 +1043,12 @@ function Iniciar-PerfilRede($deteccao) {
     if ($null -eq $deteccao) { $deteccao = Detectar-Perfil }
     $lido = if ($null -ne $deteccao.Ms) { ", lido em $($deteccao.Ms) ms" } else { "" }
     if ($null -ne $deteccao.Perfil -and $deteccao.Perfil -eq (Numero-Perfil $PerfilRede)) {
-        Log-Acao "MSI Afterburner: $(Nome-Perfil $PerfilRede) ja estava aplicado (limite de potencia $($deteccao.Limite)%$lido)"
+        Log-Acao "MSI Afterburner: $(Nome-Perfil $PerfilRede) ja estava aplicado ($($deteccao.Valores)$lido)"
         return $null
     }
     if ($null -ne $deteccao.Perfil) {
-        Log-Acao ("MSI Afterburner: perfil atual detectado = perfil {0} (limite de potencia {1}%{2}); enviando o {3}" -f
-            $deteccao.Perfil, $deteccao.Limite, $lido, (Nome-Perfil $PerfilRede))
+        Log-Acao ("MSI Afterburner: perfil atual detectado = perfil {0} ({1}{2}); enviando o {3}" -f
+            $deteccao.Perfil, $deteccao.Valores, $lido, (Nome-Perfil $PerfilRede))
     } else {
         Log-Acao ("MSI Afterburner: perfil atual nao identificado ({0}{1}); enviando o {2} por seguranca" -f
             $deteccao.Texto, $lido, (Nome-Perfil $PerfilRede))
@@ -1354,7 +1449,7 @@ function Aplicar-ModoRede($deteccao) {
     $fps     = Iniciar-LimiteFps $FpsRede -LerAntes       # cada acao le o valor atual
     $esquema = Iniciar-Esquema $EsquemaRede -LerAntes     # e so altera o que estiver
     $brilho  = Iniciar-Brilho $BrilhoRede -LerAntes       # diferente da configuracao
-    $perfil  = Iniciar-PerfilRede $deteccao               # detecta o perfil (nvidia-smi) enquanto as outras rodam
+    $perfil  = Iniciar-PerfilRede $deteccao               # detecta o perfil (memoria do MSI Afterburner) enquanto as outras rodam
     Concluir-Esquema $esquema
     Concluir-Brilho $brilho
     Concluir-LimiteFps $fps
@@ -1373,6 +1468,7 @@ if (-not ($Mostrar -or $Medir)) {
     $tiposAquecer = @([Brilho], [Lancador])
     if ($script:rivaTunerStatisticsServerDisponivel) { $tiposAquecer += [RivaTunerStatisticsServer] }
     if ($script:hibernacaoPronta) { $tiposAquecer += [Hibernacao] }
+    if ($UsarMsiAfterburner) { $tiposAquecer += [MemoriaAfterburner] }
     foreach ($tipo in $tiposAquecer) { [void][Aquecimento]::Preparar($tipo) }
     Iniciar-Troca "aquecimento"
     [void](Iniciar-Processo "$env:SystemRoot\System32\cmd.exe" "/c exit" 2000).GetAwaiter().GetResult()
@@ -1460,7 +1556,9 @@ if ($null -ne $leituraInicial -and $null -ne $leituraInicial.vInput) {
 }
 Escrever-Item "Limite de FPS" $(if ($script:rivaTunerStatisticsServerDisponivel) { "$(Texto-Fps $situacao.Fps) (RivaTuner Statistics Server, perfil Global)" } else { $script:rivaTunerStatisticsServerMotivo })
 $script:perfilDetectado = if ($UsarMsiAfterburner) { Detectar-Perfil } else { $null }
-Escrever-Item "MSI Afterburner" $(if ($script:perfilDetectado) { $script:perfilDetectado.Texto } else { "(troca de perfil desativada)" })
+Escrever-Item "MSI Afterburner" $(if (-not $script:perfilDetectado) { "(troca de perfil desativada)" }
+    elseif ($null -ne $script:perfilDetectado.Perfil) { $script:perfilDetectado.Texto }
+    else { "perfil atual nao identificado ($($script:perfilDetectado.Texto))" })
 Escrever-Item "Esquema de energia" (Nome-Esquema $situacao.Esquema)
 Escrever-Item "Brilho do monitor" $(if ($situacao.Brilho -ge 0) { "$($situacao.Brilho)" } else { "? (DDC/CI sem resposta)" })
 Escrever-Item "Hibernacao" (Texto-Hibernacao)

@@ -53,6 +53,14 @@ brilho do monitor e o esquema de energia. As ações também rodam ao mesmo temp
 alterar, cada uma lê o estado atual e só muda o que estiver diferente. A janela de
 hibernação fecha sozinha.
 
+Para o MSI Afterburner, que não informa qual perfil está ativo, o script lê os valores que
+ele tem aplicados na placa (limite de potência, offsets de clock do núcleo e da memória e
+aumento de tensão, publicados por ele numa memória compartilhada enquanto está aberto) e
+compara com os mesmos campos de cada perfil salvo no arquivo de perfis dele
+(`Profiles\VEN_10DE*.cfg`). Só deixa de enviar o perfil do modo rede quando os quatro
+valores batem com ele; se o MSI Afterburner estiver fechado ou nenhum perfil (ou mais de um)
+bater, envia o perfil por segurança.
+
 Com energia normal, o script não fica relendo brilho, esquema de energia ou limite de FPS:
 a única leitura contínua é a do nobreak. Para mudar os valores normais, altere o arquivo
 de configuração.
@@ -77,7 +85,7 @@ Recursos opcionais (cada um pode ser desligado no arquivo de configuração):
 | --- | --- |
 | Limite de FPS | RivaTuner Statistics Server instalado |
 | Troca de perfil da placa de vídeo | MSI Afterburner com os perfis salvos (ex.: 1 = normal, 2 = economia) |
-| Detecção do perfil atual do MSI Afterburner | Placa NVIDIA com `nvidia-smi` (instalado com o driver) |
+| Detecção do perfil atual do MSI Afterburner | MSI Afterburner aberto, com placa NVIDIA (arquivo de perfis `VEN_10DE*.cfg`) |
 | Brilho do monitor | Monitor com DDC/CI ligado |
 | Janela de hibernação | Hibernação ativada no Windows (`powercfg /h on`) |
 
